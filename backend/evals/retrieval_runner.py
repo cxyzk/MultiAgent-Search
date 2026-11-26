@@ -18,10 +18,10 @@ from pathlib import Path
 
 import yaml
 
-from app.kb.embedding_retriever import embedding_retriever
-from app.kb.hybrid_retriever import HybridRetriever
-from app.kb.reranked_retriever import RerankedRetriever
-from app.kb.retriever import bm25_retriever
+from app.modules.knowledge.retrieval.embedding_retriever import embedding_retriever
+from app.modules.knowledge.retrieval.hybrid_retriever import HybridRetriever
+from app.modules.knowledge.retrieval.reranked_retriever import RerankedRetriever
+from app.modules.knowledge.retrieval.retriever import bm25_retriever
 
 CASES_PATH = Path(__file__).resolve().parent / "retrieval_cases.yml"
 RESULTS_DIR = Path(__file__).resolve().parent / "results"

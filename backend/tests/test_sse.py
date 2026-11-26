@@ -2,13 +2,14 @@
 
 注意：httpx 的 ASGITransport 无法流式读取"永不结束"的响应
 （client.stream 会一直等 ASGI 应用完成），所以这里不测 HTTP 长连接，
-而是直接测生成器和队列这两个核心组件。长连接本身交给浏览器/手动冒烟验证。
+而是直接测生成器和队列这两个核心组件。
+长连接本身用 scripts/sse_smoke.py 对着真实服务手动验证。
 """
 import asyncio
 
 import pytest
 
-from app.service.sse_service import sse_service
+from app.modules.chat.sse import sse_service
 
 
 @pytest.mark.asyncio(loop_scope="session")

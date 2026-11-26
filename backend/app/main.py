@@ -1,11 +1,16 @@
 from fastapi import  FastAPI
-from app.api import api_router
+from app.router import api_router
 from contextlib import asynccontextmanager
+import logging
+from app.core.config import settings
 from app.db.session import SessionLocal
 from sqlalchemy import update
 from app.db.models import Task
-from app.kb.rerank import close_client
+from app.modules.knowledge.retrieval.rerank import close_client
 from app.core.llm import close_llm_client
+from app.modules.skill.loader import skill_registry
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -16,6 +21,13 @@ async def lifespan(app: FastAPI):
             update(Task).where(Task.status == "running").values(status="interrupted")
         )
         await db.commit()
+
+    # Skill：扫一遍目录。坏文件只警告不阻断，加载结果可在 /api/capabilities 看到
+    if settings.skill_enabled:
+        skill_registry.load()
+    else:
+        logger.info("Skill 功能已关闭")
+
     yield
     # 进程退出：优雅关闭共享连接池，避免对端等超时 + ResourceWarning
     await close_client()

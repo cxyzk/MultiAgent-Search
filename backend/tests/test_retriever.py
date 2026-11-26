@@ -1,4 +1,4 @@
-from app.kb.retriever import tokenize
+from app.modules.knowledge.retrieval.retriever import tokenize
 
 
 def test_tokenize_mixed_language():

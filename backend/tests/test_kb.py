@@ -17,6 +17,20 @@ async def test_upload_then_search(client):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_search_unrelated_query_returns_empty(client):
+    """不相关查询必须返回空列表。
+
+    agent 靠这个信号决定"知识库没命中 → 转而联网搜索"，返回一堆低分噪声就等于骗它。
+    """
+    files = {"file": ("note.md", "向量数据库在十万条以内用暴力检索就足够。".encode("utf-8"), "text/markdown")}
+    await client.post("/api/kb/documents", files=files)
+
+    resp = await client.post("/api/kb/search", json={"query": "今天晚饭吃什么", "top_k": 3})
+    assert resp.status_code == 200
+    assert resp.json()["hits"] == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_upload_rejects_empty(client):
     files = {"file": ("empty.md", b"", "text/markdown")}
     resp = await client.post("/api/kb/documents", files=files)

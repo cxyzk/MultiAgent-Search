@@ -11,8 +11,8 @@ from sqlalchemy import select
 
 from app.db.models import Message, Task
 from app.db.session import SessionLocal
-from app.service.session_service import session_service
-import app.service.task_service as ts
+from app.modules.chat.service import SessionService, TaskRunner
+import app.modules.chat.service as ts
 
 
 def _req(session_id: str, query: str = "你好") -> SimpleNamespace:
@@ -27,11 +27,11 @@ async def test_task_done_and_messages_persisted(mock_agent):
         collected.append(msg)
         # 模拟 chat.py 里那个"落到 messages 表"的回调（真实链路靠它写 assistant）
         async with SessionLocal() as db:
-            await session_service.append(
-                "s-task", db, role=msg["role"], content=msg.get("content") or ""
+            await SessionService(db).append(
+                "s-task", role=msg["role"], content=msg.get("content") or ""
             )
 
-    await ts.task_service.job(_req("s-task"), "tid-done", None, None, on_message)
+    await TaskRunner(SessionLocal).job(_req("s-task"), "tid-done", None, None, on_message)
 
     async with SessionLocal() as db:
         task = await db.get(Task, "tid-done")
@@ -54,7 +54,7 @@ async def test_task_failure_records_error(monkeypatch):
 
     monkeypatch.setattr(ts, "run_main_agent", boom)
 
-    await ts.task_service.job(_req("s-err", "x"), "tid-err", None, None, None)
+    await TaskRunner(SessionLocal).job(_req("s-err", "x"), "tid-err", None, None, None)
 
     async with SessionLocal() as db:
         task = await db.get(Task, "tid-err")

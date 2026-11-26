@@ -2,14 +2,14 @@ import pytest
 
 from app.db.models import Session as SessionModel
 from app.db.session import SessionLocal
-from app.service.session_service import session_service
+from app.modules.chat.service import SessionService
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_rename_persists(client):
     """回归：rename 必须 commit（曾因漏 commit 导致"返回 ok 但没落库"）"""
     async with SessionLocal() as db:
-        await session_service.ensure_session("s1", db, title="旧标题")
+        await SessionService(db).ensure_session("s1", title="旧标题")
 
     resp = await client.patch("/api/session/s1", json={"title": "新标题"})
     assert resp.status_code == 200
@@ -22,8 +22,9 @@ async def test_rename_persists(client):
 @pytest.mark.asyncio(loop_scope="session")
 async def test_delete_session_cascades(client):
     async with SessionLocal() as db:
-        await session_service.ensure_session("s2", db, title="T")
-        await session_service.append("s2", db, role="user", content="hi")
+        svc = SessionService(db)
+        await svc.ensure_session("s2", title="T")
+        await svc.append("s2", role="user", content="hi")
 
     resp = await client.delete("/api/session/s2")
     assert resp.status_code == 200

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, asdict
 import sys
 import time
-from app.agent.main_agent import run_main_agent
+from app.modules.agent.main import run_main_agent
 from pathlib import Path
 import yaml
 import json

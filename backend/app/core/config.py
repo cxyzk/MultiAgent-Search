@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     # 查询改写：口语化问题 → 1~3 条检索式（需要一次 LLM 调用）
     query_rewrite_enabled: bool = False
 
+    # 外部能力开关：Skill 技能包（关掉后 tools 列表里不会出现 load_skill）
+    skill_enabled: bool = True
+    skill_dir: str = ""          # 空 = app/modules/skill/builtin（内置技能）
+
     @property
     def enable_web_search(self) -> bool:
         return bool(self.tavily_api_key)

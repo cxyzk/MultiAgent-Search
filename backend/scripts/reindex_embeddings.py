@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.db.models import Chunk, Document
 from app.db.session import SessionLocal
-from app.kb.embedding import embed, embedding_enabled
+from app.modules.knowledge.retrieval.embedding import embed, embedding_enabled
 
 BATCH = 16
 

@@ -30,7 +30,7 @@ from httpx import ASGITransport, AsyncClient
 from app.main import app
 from app.db.session import engine, SessionLocal
 from app.db.models import Base
-from app.kb.retriever import bm25_retriever
+from app.modules.knowledge.retrieval.retriever import bm25_retriever
 
 TEST_DB = "test_app.db"
 
@@ -76,7 +76,7 @@ async def client():
 @pytest_asyncio.fixture
 def mock_agent(monkeypatch):
     """把 LLM 调用换成假 agent：不花钱、不联网，但照样触发回调（落库/推送都靠它）"""
-    import app.service.task_service as task_service_module
+    import app.modules.chat.service as task_service_module
 
     async def fake_run(query, on_progress=None, history=None,
                        on_token=None, on_message=None, **kwargs):
