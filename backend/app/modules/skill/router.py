@@ -4,11 +4,12 @@ from fastapi import APIRouter
 
 from app.core.config import settings
 from .loader import skill_registry
+from .schemas import CapabilitiesResponse
 
 router = APIRouter()
 
 
-@router.get("/capabilities")
+@router.get("/capabilities", response_model=CapabilitiesResponse)
 async def capabilities():
     """当前生效的外部能力。
 

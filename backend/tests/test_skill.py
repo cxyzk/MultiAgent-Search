@@ -57,11 +57,11 @@ async def test_main_agent_registers_load_skill(monkeypatch):
 
     captured: dict = {}
 
-    async def fake_loop(**kwargs):
+    async def fake_graph(**kwargs):
         captured.update(kwargs)
         return "ok"
 
-    monkeypatch.setattr(ma, "run_tool_loop", fake_loop)
+    monkeypatch.setattr(ma, "run_agent_graph", fake_graph)
     await ma.run_main_agent("帮我写个周报", kb_titles=[])
 
     names = [t["function"]["name"] for t in captured["tools"]]

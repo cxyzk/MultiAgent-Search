@@ -11,12 +11,13 @@ async def test_rename_persists(client):
     async with SessionLocal() as db:
         await SessionService(db).ensure_session("s1", title="旧标题")
 
-    resp = await client.patch("/api/session/s1", json={"title": "新标题"})
+    resp = await client.patch("/api/session/s1", json={"title": "新" * 30 + "标题"})
     assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "title": "新" * 30}
 
     async with SessionLocal() as db:  # 换一个新 session 查库 = 验证真落盘
         row = await db.get(SessionModel, "s1")
-        assert row.title == "新标题"
+        assert row.title == resp.json()["title"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -31,7 +32,7 @@ async def test_delete_session_cascades(client):
 
     async with SessionLocal() as db:
         assert await db.get(SessionModel, "s2") is None
-        # messages 的级联由 FK 完成——顺便验证 PRAGMA 生效
+        # messages 的级联由 FK 完成——验证 PostgreSQL 外键生效
         from app.db.models import Message
         from sqlalchemy import select
         rows = (await db.execute(select(Message).where(Message.session_id == "s2"))).scalars().all()

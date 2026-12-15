@@ -1,8 +1,8 @@
 import os
 
 # ★★★ 必须在 import app 之前执行 ★★★
-# 1) DB_URL：强制指向测试库（覆盖 .env）
-os.environ["DB_URL"] = "sqlite+aiosqlite:///./test_app.db"
+from uuid import uuid4
+os.environ["JWT_SECRET"] = uuid4().hex + uuid4().hex
 
 # 2) Settings 的其余必填字段：CI 环境没有 .env，缺了会 ValidationError（import app 就炸）。
 #    测试全程不真调 LLM（mock 掉了），占位值即可。
@@ -24,37 +24,50 @@ os.environ["QUERY_REWRITE_ENABLED"] = "false"
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy import event, text
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
 from app.db.session import engine, SessionLocal
-from app.db.models import Base
+from app.db.models import Base, User, AuthSession
+from app.core.context import current_user
+from app.modules.auth.router import COOKIE, digest, now, TTL, issue, ACCESS_TTL
 from app.modules.knowledge.retrieval.retriever import bm25_retriever
 
-TEST_DB = "test_app.db"
+# No public fallback: every connection is restricted to this run's schema.
+SCHEMA = "test_" + uuid4().hex
+
+
+@event.listens_for(engine.sync_engine, "do_connect")
+def _test_schema(dialect, conn_rec, args, kwargs):
+    kwargs["server_settings"] = {"search_path": SCHEMA}
 
 
 @pytest_asyncio.fixture(scope="session")
 async def _schema():
-    """整个测试会话建一次表；结束后删库文件"""
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
     async with engine.begin() as conn:
+        await conn.execute(text(f"CREATE SCHEMA {SCHEMA}"))
         await conn.run_sync(Base.metadata.create_all)
-    yield
-    await engine.dispose()
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
+    try:
+        yield
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(text(f"DROP SCHEMA {SCHEMA} CASCADE"))
+        await engine.dispose()
 
 
 @pytest_asyncio.fixture(autouse=True)
 async def _clean(_schema):
     """每个测试前清空数据（子表 → 父表）+ 重置 BM25 内存索引"""
     async with SessionLocal() as db:
-        for table in ("chunks", "documents", "tasks", "messages", "sessions"):
+        for table in ("llm_calls", "chunks", "documents", "messages", "tasks", "sessions", "auth_sessions", "users"):
             await db.execute(text(f"DELETE FROM {table}"))
+        admin = User(email="admin@example.org", role="admin", display_name="管理员", is_active=True)
+        db.add(admin)
+        await db.flush()
+        db.add(AuthSession(token_hash=digest(SCHEMA), user_id=admin.id, expires_at=now()+TTL))
         await db.commit()
+    current_user.set(admin)
     bm25_retriever.mark_dirty()  # ★ 全局单例，不重置会带着上个测试的索引
     yield
 
@@ -70,6 +83,8 @@ async def client():
     """不真的起 uvicorn：ASGITransport 直接在进程内调 app"""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
+        c.headers["X-Requested-With"] = "MultiAgent-Search"
+        c.cookies.set(COOKIE, issue(current_user.get().id, SCHEMA, "access", ACCESS_TTL), domain="test.local", path="/api")
         yield c
 
 

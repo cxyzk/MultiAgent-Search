@@ -6,8 +6,7 @@
  */
 import { onUnmounted, ref } from 'vue'
 
-import { getClientId } from '../utils/client'
-
+import request from '../api'
 import type { ServerEvent } from '../types/types'
 
 export interface ChatStreamOptions {
@@ -32,23 +31,28 @@ export function useChatStream(options: ChatStreamOptions) {
     connected.value = false
   }
 
-  function connect(sessionId: string): void {
+  function connect(sessionId: string, firstTask?: string): void {
     disconnect()                                  // 切换会话时先断开旧连接
     const gen = generation                        // 本次连接属于哪一代
-    source = new EventSource(`/api/events/${sessionId}?client_id=${getClientId()}`)
+    const suffix = firstTask ? '?first_task=' + encodeURIComponent(firstTask) : ''
+    source = new EventSource(`/api/events/${sessionId}${suffix}`)
+
+    async function syncHistory() {
+      if (gen !== generation) return
+      try {
+        await options.onOpen?.()
+      } catch (e) {
+        console.error('恢复会话失败', e)
+      }
+    }
 
     source.onopen = () => {
       if (gen !== generation) return
       connected.value = true
-      // onOpen 可能是异步的（拉历史），失败只记日志，不影响连接
-      void (async () => {
-        try {
-          await options.onOpen?.()
-        } catch (e) {
-          console.error('SSE onOpen 处理失败', e)
-        }
-      })()
+      // 首问走缓存补发。缓存过期或重连时由服务端触发历史同步。
+      if (!firstTask) void syncHistory()
     }
+    source.addEventListener('sync', syncHistory)
 
     source.onmessage = (event: MessageEvent<string>) => {
       if (gen !== generation) return              // 旧连接的残留事件：直接丢弃
@@ -59,10 +63,23 @@ export function useChatStream(options: ChatStreamOptions) {
       }
     }
 
+    async function reconnect() {
+      if (gen !== generation) return
+      source?.close()
+      connected.value = false
+      try {
+        await request.get('/auth/me')
+        if (gen === generation) connect(sessionId)
+      } catch {
+        if (gen === generation) window.setTimeout(reconnect, 3000)
+      }
+    }
+    source.addEventListener('expired', reconnect)
+
     source.onerror = () => {
       if (gen !== generation) return
-      // 不写重连：浏览器按 ~3 秒间隔自动重连，成功后再次触发 onopen
       connected.value = false
+      if (source?.readyState === EventSource.CLOSED) window.setTimeout(reconnect, 3000)
     }
   }
 

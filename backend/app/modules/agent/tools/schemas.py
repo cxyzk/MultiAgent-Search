@@ -8,6 +8,14 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class SearchAgentArgs(BaseModel):
+    query: str = Field(description="要搜索的问题")
+
+
+class WeatherAgentArgs(BaseModel):
+    query: str = Field(description="要查询的天气问题，例如：北京今天的天气")
+
+
 class KbSearchArgs(BaseModel):
     """kb_search 的参数。"""
 

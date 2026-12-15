@@ -4,7 +4,7 @@ import logging
 from sqlalchemy import func, select
 
 from app.core.config import settings
-from app.core.context import current_task
+from app.core.context import current_task, current_user
 from app.db.models import LlmCall
 from app.db.session import SessionLocal
 
@@ -26,6 +26,7 @@ async def record_llm_call(*, agent_name: str, usage, latency_ms: int) -> None:
 
         async with SessionLocal() as db:
             db.add(LlmCall(
+                owner_id=current_user.get().id,
                 session_id=ctx.get("session_id"),
                 task_id=ctx.get("task_id"),
                 agent_name=agent_name,

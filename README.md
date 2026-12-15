@@ -17,7 +17,7 @@
   - `kb_search` 是**主智能体的普通工具**，不是子智能体——检索是确定性调用，不需要模型内部多轮决策
   - BM25 零依赖手写（纯 Python）；向量用 `BAAI/bge-m3`（1024 维，内存矩阵 + 余弦）；中文 2-gram + 英文分词，**标题参与索引**
 - **移动端适配**：响应式布局，`≤768px` 时侧边栏变抽屉、聊天区全屏，适配刘海屏安全区与 iOS 键盘
-- **会话持久化**：会话与消息落盘 SQLite（SQLAlchemy 2.0 async + aiosqlite）。存储侧保留**全量轨迹**（assistant 中间轮 / tool 调用结果 / 最终回答，逐条增量落库），回填侧只喂**文本轮**（用户提问 + 最终回答），工具噪音不进上下文
+- **会话持久化**：会话与消息落盘 PostgreSQL（SQLAlchemy 2.0 async + asyncpg）。存储侧保留**全量轨迹**（assistant 中间轮 / tool 调用结果 / 最终回答，逐条增量落库），回填侧只喂**文本轮**（用户提问 + 最终回答），工具噪音不进上下文
 - **多轮对话**：主智能体带上下文理解追问（"那上海呢？"），历史跨服务重启、页面刷新均可恢复；子智能体保持无状态、拿到的 query 永远自包含
 - **多会话管理**：侧边栏列表 / 新建 / 切换；页面加载与断线重连后自动拉历史对齐，当前会话记在 localStorage
 - **任务状态追踪**：每次提交在 `tasks` 表留档（`running → done / error / interrupted`，含错误原因与耗时）；进程重启时残留任务自动标记中断；前端"思考中"判定基于任务状态而非猜测
@@ -26,7 +26,7 @@
 - **自动化测试**：`pytest` 覆盖关键路径（会话 CRUD / 重命名持久化 / 任务状态流转 / 知识库上传检索 / SSE 生成器与队列），GitHub Actions 跑 CI——**测试防回归、评测量质量**，两者分工不同
 - **可观测性**：每次 LLM 调用落 `llm_calls` 表（prompt / completion / **缓存命中** / 耗时 / agent 名），按 task 汇总后随 `result` 事件推给前端——回答下方显示"2 次调用 · 1.2k tokens · LLM 2.0s"
 - **实时过程可视化**：调度决策、工具执行、最终回答通过 SSE 逐条推送（token 级流式），前端日志式呈现、断线自动重连
-- **统一循环引擎**：所有智能体复用同一个 tool-calling 循环（`run_tool_loop`），新增子智能体只需一份三元组配置
+- **统一执行图**：主智能体、搜索和天气复用同一个 LangGraph `StateGraph`。每次调用使用独立状态，子智能体通过各自的提示词、工具列表和工具映射配置
 - **聊天式前端**：Vue3 + TypeScript，Markdown 渲染 + 代码语法高亮
 
 ## 架构
@@ -42,7 +42,7 @@ graph TB
     SA -->|tavily_search| TV[Tavily API]
     WA -->|get_weather| OM[Open-Meteo API]
     KS -->|检索 BM25 / 向量 / 混合| KB[(chunks 索引)]
-    API <-->|回填历史 / 会话管理 / 任务状态 / 知识库 CRUD| DB[(SQLite)]
+    API <-->|回填历史 / 会话管理 / 任务状态 / 知识库 CRUD| DB[(PostgreSQL)]
     MA -.->|on_message 钩子：全量轨迹落库| DB
     API -->|progress / tool_result / citations / token / result 事件| FE
 ```
@@ -50,7 +50,7 @@ graph TB
 一次请求的完整链路：
 
 ```
-用户提问 → POST /api/task（立即返回 task_id）
+用户提问 → POST /api/task（提交事务后返回 session_id 和 task_id）
         → 后台任务先回填该会话的文本轮历史（不含工具轨迹），拼进主智能体的 messages
         → user 消息与任务记录（running）先落库，随后执行 main_agent 循环（中途崩溃提问不丢）
         → 主智能体 function calling 调度子智能体 / 调用 kb_search
@@ -74,23 +74,26 @@ graph TB
 
 **结果：单次查询端到端延迟 ~2 分钟 → ~2 秒（约 98% 降低）**，且未改动任何核心逻辑——全部收益来自调度策略（prompt 约束）与并发化。
 
-并发改造的两个细节：
+## 单次提问的执行限制
 
-- **配对而非依赖顺序**：`run_tool` 返回 `(tool_call, result)`，回填与落库按声明顺序串行执行——并发只发生在"纯 IO 的工具执行"段，避开 SQLite 并发写，也保证 `tool` 消息顺序与 `tool_calls` 声明一致
-- **可测性**：mock 掉 LLM 调用、用两个各耗 1 秒的桩工具直接跑 `run_tool_loop`——并发 1.0s / 串行 2.0s，一行数字验证并发生效
+主 Agent、搜索 Agent、天气 Agent 和查询改写共用一次提问的调用预算。每个 Agent 保留最多 8 轮工具调用的局部上限。调用额度接近用完时，主 Agent 使用剩余的模型调用生成最终回答。配置见 `backend/.env.example`。
 
-## 并发限流笔记
+| 配置 | 默认值 | 约束 |
+|---|---|---|
+| `AGENT_TASK_TIMEOUT` | 600 秒 | 后台 Agent 执行期限 |
+| `AGENT_MODEL_TIMEOUT` | 120 秒 | 等待模型响应的上限。流式调用每次收到数据后重新计时 |
+| `AGENT_TOOL_TIMEOUT` | 25 秒 | 单次普通工具执行 |
+| `AGENT_MAX_MODEL_CALLS` | 16 | 主 Agent、子 Agent 和查询改写的模型调用次数 |
+| `AGENT_MAX_TOOL_CALLS` | 24 | 普通工具和子 Agent 调用次数 |
+| `AGENT_MODEL_CONCURRENCY` / `AGENT_TOOL_CONCURRENCY` | 各 3 | 单次提问的模型调用槽位和普通工具执行槽位 |
 
-同轮工具并发落地后，下一个问题是"并发的上限"。以下是推演结论（当前 prompt 已把同轮调度限到 ≤2，尚未在代码中启用）：
-
-- **作用域决定语义**：`Semaphore` 定义在 `run_tool_loop` 内部 = 每个 agent 循环各自限流、互不影响；定义在模块级 = 全局共享
-- **编排层放全局锁是死锁配方**：子 agent 是被主 agent 通过工具调用拉起的，父子两层会申请同一个池——"占着名额等名额"（父任务占满名额等子任务完成，而子任务等名额才能开始）会让工具调用全系统卡死
-- **"数安全名额"是魔数**：父子两层占用、多会话并存、调度数量放开……推算出来的安全值会被结构演化推翻
-- **正确位置是"申请链的末端"**：限流应放在叶子出口（如 `tavily_search` 内部、LLM 调用处）——那里没有嵌套申请，参数语义是"同时在飞的外部请求数"，与编排结构无关
+子 Agent 的入口由任务期限约束。它内部的模型和普通工具调用分别使用对应槽位。同批工具结果按调用声明顺序写入消息。工具超时会作为工具结果交给 Agent，任务超时会写入任务状态并推送 SSE 错误。
 
 ## 会话持久化设计
 
-表结构见 `docs/init.sql`（开发期手动建表，SQL 与 ORM 定义双处对齐）。几个核心决策：
+表结构由 `backend/migrations` 管理。修改 ORM 后，在 backend 目录执行 `python -m alembic revision --autogenerate -m "change"`，审查生成的脚本，再执行 `python -m alembic upgrade head`。几个核心决策：
+
+空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `da458cc637f0`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
 
 - **存全量、喂精简**：存储侧保留完整事件流——`user` 提问、`assistant` 中间轮（带 `tool_calls`）、`tool` 结果、最终回答，逐条增量落库；回填 LLM 只取**文本轮**（`role IN (user, assistant)`、`tool_calls IS NULL`、`content != ''`）。调试时可完整回放，上下文里没有工具噪音
 - **事件流模型**：一条消息一行（不是一问一答一行），`tool_call_id` 负责配对"调用声明 ↔ 调用结果"；一次询问落库行数 = 1 (user) + R (assistant 行) + T (tool 行)
@@ -113,7 +116,7 @@ graph TB
 三条具体理由：
 
 1. **信息损耗**：子 agent 拿到 5 条 chunk 要先读一遍、再总结一遍，主 agent 再总结一遍——三次总结，而 RAG 要的恰恰是**原文照搬**
-2. **并发与进度更直接**：工具并发由每个 agent 自己的信号量控制（`run_tool_loop` 内创建，每 agent 3 个名额）；做成子 agent 则多一层"父调子"的嵌套等待，进度也不透传（见第 3 点）
+2. **工具执行和进度**：普通工具共用单次提问的并发槽位，默认 3 个。通过子 Agent 执行时，主 Agent 会等待子 Agent 完成，子 Agent 的内部进度仍由自己的回调处理（见第 3 点）
 3. **进度不可见**：子 agent 不透传 `on_progress`，内部轮次前端看不到；做成工具则 `kb_search` 直接出现在 SSE `progress` 里
 
 **升级路径是无痛的**：工具名和 schema 都不变，只把 `tool_map["kb_search"]` 从函数换成 `run_kb_agent`，主 prompt 和前端零改动。何时才该升级：需要 query 改写 / 多跳检索、rerank + 多路召回融合、或要塞几十个片段只回传结论。
@@ -163,7 +166,7 @@ graph TB
 | `双链表` | 0 条 | 3 条，top 同上 6.1508 |
 | `今天晚饭吃什么` | 0 条 | 0 条（回归正确） |
 
-> 习惯：**只要正文可能是代码/英文，就必须把标题纳入索引**；检索类功能一定要用"已知存在于库中的内容"做召回测试。详见本地 `docs/problem.md`（踩坑记录，未入库）。
+> 习惯：**只要正文可能是代码/英文，就必须把标题纳入索引**；检索类功能一定要用"已知存在于库中的内容"做召回测试。详见本地 `docs/参考文档/problem.md`（踩坑记录，未入库）。
 
 ### 空结果必须显式告知
 
@@ -274,10 +277,10 @@ cd backend
 python -m venv .venv && .venv/Scripts/activate   # Windows；macOS/Linux 用 source .venv/bin/activate
 pip install -r requirements.txt
 copy .env.example .env                            # 填入 LLM 与 Tavily 的 key
-python -c "import sqlite3; sqlite3.connect('app.db').executescript(open('../docs/init.sql', encoding='utf-8').read())"   # 手动建表（schema 见 docs/init.sql）
+python -m alembic upgrade head                    # 先创建 PostgreSQL 空库并设置 .env 中的 DB_URL
 python run.py                                     # 服务起在 :8001
 pip install -r requirements-dev.txt               # 测试依赖（pytest / pytest-asyncio）
-python -m pytest                                  # 跑测试（独立 test.db，不碰 app.db）
+python -m pytest                                  # 跑测试（每次在独立的临时 schema 中运行，需要 CREATE 权限）
 
 # 前端（Node 18+）
 cd frontend
@@ -291,7 +294,7 @@ npm run dev                                       # 页面起在 :5173，/api �
 |---|---|
 | `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | 任意 OpenAI 兼容模型（DeepSeek / 通义均实测可用） |
 | `TAVILY_API_KEY` | 联网搜索用，[tavily.com](https://tavily.com) 免费档每月 1000 次 |
-| `DB_URL` | SQLite 连接串，默认 `sqlite+aiosqlite:///./app.db`（相对 backend 启动目录） |
+| `DB_URL` | PostgreSQL 异步连接串，例如 `postgresql+asyncpg://app_user:change_me@127.0.0.1:5432/multiagent` |
 | `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | 向量检索（硅基流动 `BAAI/bge-m3`）；不配则自动退化为纯 BM25 |
 | `RETRIEVER` | 检索模式：`bm25`（默认）/ `embedding` / `hybrid` |
 | `RERANK_ENABLED` / `RERANK_MODEL` | 两阶段检索的精排（硅基流动 `BAAI/bge-reranker-v2-m3`）；默认关闭 |
@@ -326,12 +329,12 @@ Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq 'WLA
 
 ## API 一览
 
-完整的请求/响应结构、字段类型、错误码、SSE 事件字段表见本地 `docs/api-contract.md`（接口契约，未入库）。
+完整的请求/响应结构、字段类型、错误码、SSE 事件字段表见本地 `docs/参考文档/api-contract.md`（接口契约，未入库）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/api/task` | 提交提问（`query` + `session_id`），立即返回 `task_id`，结果经 SSE 推送 |
-| `GET` | `/api/events/{session_id}` | SSE 事件流：`progress` / `tool_result` / `citations` / `token` / `result` / `error` |
+| `POST` | `/api/task` | 首问仅传 `query`，后端创建会话并返回 `session_id` 和 `task_id`。追问带已有 `session_id` |
+| `GET` | `/api/events/{session_id}` | 首问追加 `?first_task={task_id}` 补发建连前的事件（单进程缓存 60 秒）。事件包括 `started` / `progress` / `tool_result` / `citations` / `token` / `result` / `error` |
 | `GET` | `/api/session` | 会话列表（最近活跃在前，含标题） |
 | `GET` | `/api/session/{id}/messages` | 指定会话的展示用历史（文本轮、正序） |
 | `GET` | `/api/session/{id}/tasks` | 会话的任务记录（状态 / 错误 / 耗时） |
@@ -348,7 +351,7 @@ Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq 'WLA
 
 ## 技术栈
 
-- **后端**：Python / FastAPI（SSE 流式推送，StreamingResponse）/ OpenAI 兼容 SDK（异步） / httpx / SQLAlchemy 2.0 async + aiosqlite / numpy（向量检索） / pypdf（PDF 解析） / tavily-python（搜索 SDK） / python-multipart（文件上传） / PyYAML（评测用例） / pytest + pytest-asyncio（测试）
+- **后端**：Python / FastAPI（SSE 流式推送，StreamingResponse）/ OpenAI 兼容 SDK（异步） / httpx / SQLAlchemy 2.0 async + asyncpg / numpy（向量检索） / pypdf（PDF 解析） / tavily-python（搜索 SDK） / python-multipart（文件上传） / PyYAML（评测用例） / pytest + pytest-asyncio（测试）
 - **前端**：Vue3（script setup）/ TypeScript / Vite / axios + EventSource / marked + highlight.js + DOMPurify
 - **代码分层**：`api`（HTTP 适配：路由与回执）→ `service`（会话 / 任务 / SSE / 知识库业务）→ `db`（模型与引擎）；agent 循环、叶子工具、检索器独立成包
 - **CI**：GitHub Actions（push / PR 自动跑 pytest）
@@ -361,7 +364,7 @@ backend/
   app/
     api/          HTTP 路由：chat（任务+SSE）/ session / kb
     service/      业务层：session / task / sse / kb / usage（LLM 用量）
-    agent/        loop（统一循环引擎）/ main_agent / search_agent / weather_agent
+    agent/        graph（LangGraph 执行图）/ main_agent / search_agent / weather_agent
     tools/        叶子工具：tavily_search / weather / kb_search
     kb/           extract（md/pdf/html 解析）/ chunker / retriever（BM25）/ embedding_retriever / hybrid_retriever / reranked_retriever / rerank / query_rewrite / retriever_factory
     db/           models / session（引擎与 get_db）
@@ -377,7 +380,7 @@ frontend/
 docs/
   api-contract.md 前后端接口契约（唯一依据）
   problem.md      踩坑记录
-  init.sql        建表 SQL
+  init.sql        PostgreSQL 空库初始化脚本，含八张业务表、管理员初始记录和 Alembic 版本表
 ```
 
 ## Roadmap
@@ -385,7 +388,7 @@ docs/
 - [x] 评测集：固化测试用例，量化 prompt 与调度策略改动的影响
 - [x] 多轮对话：主智能体带上下文做指代消解
 - [x] 流式输出（token 级打字机效果）
-- [x] 会话持久化：SQLite 全量轨迹落盘 + 多会话侧边栏（刷新 / 断线重连后回放）
+- [x] 会话持久化：PostgreSQL 全量轨迹落盘 + 多会话侧边栏（刷新 / 断线重连后回放）
 - [x] 任务状态追踪：任务状态落库（含崩溃自动标记），重连后可查"是否有任务在跑"
 - [x] **知识库 RAG**：文档上传 / 切分 / BM25 检索 / 引用回显（`kb_search` 工具）
 - [x] **移动端适配**：响应式抽屉布局、安全区、触摸交互

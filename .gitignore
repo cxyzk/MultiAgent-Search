@@ -32,7 +32,6 @@ Desktop.ini
 
 /backend/app.db-shm
 /backend/app.db-wal
-/docs/problem.md
-/docs/api-contract.md
-/docs/agent-interview-questions.md
-/docs/mcp-and-skill.md
+/.pgdata/
+/docs/参考文档/
+/docs/计划列表.md

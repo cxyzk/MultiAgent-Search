@@ -1,43 +1,28 @@
 from datetime import datetime
 
-from .loop import run_tool_loop
 from app.core.config import settings
-from .prompts import MAIN_AGENT_PROMPT_TEMPLATE, render
-from .subagents.weather import run_weather_agent
-from .subagents.search import run_search_agent
+from app.core.tool_schema import tool_schema
 from app.modules.skill.loader import skill_registry
 from app.modules.skill.tool import LOAD_SKILL_TOOL_SCHEMA, load_skill
-from .tools.kb_search import kb_search, KB_SEARCH_TOOL_SCHEMA
+from .graph import run_agent_graph
+from .prompts import MAIN_AGENT_PROMPT_TEMPLATE, render
+from .subagents.search import run_search_agent
+from .subagents.weather import run_weather_agent
+from .tools.kb_search import KB_SEARCH_TOOL_SCHEMA, kb_search
+from .tools.schemas import SearchAgentArgs, WeatherAgentArgs
 
-SEARCH_AGENT_SCHEMA = {
-    "type": "function",
-    "function": {
-        "name": "search_agent",
-        "description": "联网搜索子智能体。需要实时信息、新闻、或你知识库之外的资料时调用。",
-        "parameters": {
-            "type": "object",
-            "properties": {"query": {"type": "string", "description": "要搜索的问题"}},
-            "required": ["query"],
-        },
-    },
-}
+SEARCH_AGENT_SCHEMA = tool_schema(
+    "search_agent",
+    "联网搜索子智能体。需要实时信息、新闻、或你知识库之外的资料时调用。",
+    SearchAgentArgs,
+)
 
-WEATHER_AGENT_SCHEMA = {
-    "type": "function",
-    "function": {
-        "name": "weather_agent",
-        "description": "天气查询子智能体。用户询问某城市天气时调用。",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                # 所有子智能体入参统一叫 query：schema 的参数名必须和
-                # run_weather_agent(query=...) 的形参一字不差
-                "query": {"type": "string", "description": "要查询的天气问题，例如：北京今天的天气"}
-            },
-            "required": ["query"],
-        },
-    },
-}
+WEATHER_AGENT_SCHEMA = tool_schema(
+    "weather_agent",
+    "天气查询子智能体。用户询问某城市天气时调用。",
+    WeatherAgentArgs,
+)
+
 
 async def run_main_agent(query: str, on_progress=None, history: list[dict] | None = None,
                          on_token=None, on_message=None, deep_think: bool = False,
@@ -78,7 +63,7 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
             "对可能过时的信息如实说明。"
         )
 
-    return await run_tool_loop(
+    return await run_agent_graph(
         system_prompt=system_prompt,
         tools=tools,
         tool_map=tool_map,
@@ -90,6 +75,7 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
         on_message=on_message,
         deep_think=deep_think,
         on_reasoning=on_reasoning,
+        delegating_tools=frozenset({"search_agent", "weather_agent"}),
     )
 
 

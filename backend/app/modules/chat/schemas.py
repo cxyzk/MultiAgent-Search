@@ -1,0 +1,71 @@
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.core.schemas import OkResponse
+
+
+class TaskRequest(BaseModel):
+    query: str = Field(pattern=r"\S")
+    session_id: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    )
+    deep_think: bool = False
+    web_search: bool = False
+
+
+class TaskResponse(BaseModel):
+    task_id: str
+    session_id: str
+
+
+class RenameBody(BaseModel):
+    title: str
+
+
+class RenameResponse(OkResponse):
+    title: str
+
+
+class SessionItem(BaseModel):
+    id: str
+    title: str
+    updated_at: str
+
+
+class TaskUsage(BaseModel):
+    calls: int
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cache_hit_tokens: int
+    llm_latency_ms: int
+    reasoning_latency_ms: int | None = None
+    thinking_ms: int | None = None
+
+
+class SessionMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+    created_at: str
+    reasoning: str | None = None
+    usage: TaskUsage | None = None
+    stopped: bool = False
+
+
+TaskStatus = Literal["running", "done", "error", "interrupted"]
+
+
+class StopTaskResponse(BaseModel):
+    task_id: str
+    status: TaskStatus
+
+
+class TaskItem(BaseModel):
+    id: str
+    status: TaskStatus
+    query: str
+    error: str | None
+    created_at: str
+    finished_at: str | None

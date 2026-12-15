@@ -9,14 +9,13 @@ export interface TaskSubmitResponse {
 export interface TaskOptions {
     deep_think?: boolean
     web_search?: boolean
-    client_id?: string
 }
 
-export async function submitTask(query: string, sessionId: string,
+export async function submitTask(query: string, sessionId: string | null,
                                  options: TaskOptions = {}): Promise<TaskSubmitResponse> {
     const {data} = await request.post<TaskSubmitResponse>('/task', {
         query,
-        session_id: sessionId,
+        session_id: sessionId ?? undefined,
         ...options,
     })
     return data
@@ -28,6 +27,7 @@ export interface SessionMessage {
     created_at: string
     reasoning?: string | null
     usage?: UsageInfo | null
+    stopped?: boolean
 }
 
 export async function fetchMessages(sessionId: string): Promise<SessionMessage[]> {
@@ -52,8 +52,9 @@ export async function deleteSession(sessionId: string): Promise<void> {
 }
 
 //重命名会话
-export async function renameSession(sessionId: string, title: string): Promise<void> {
-    await request.patch(`/session/${sessionId}`, {title})
+export async function renameSession(sessionId: string, title: string): Promise<string> {
+    const {data} = await request.patch<{ok: boolean; title: string}>(`/session/${sessionId}`, {title})
+    return data.title
 }
 
 export interface TaskItem {
@@ -68,4 +69,11 @@ export interface TaskItem {
 export async function fetchTasks(sessionId: string): Promise<TaskItem[]> {
     const {data} = await request.get<TaskItem[]>(`/session/${sessionId}/tasks`)
     return data
+}
+
+export async function stopTask(sessionId: string, taskId: string): Promise<TaskItem['status']> {
+    const {data} = await request.post<{task_id: string; status: TaskItem['status']}>(
+        `/session/${sessionId}/tasks/${taskId}/stop`,
+    )
+    return data.status
 }

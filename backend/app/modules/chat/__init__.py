@@ -3,5 +3,5 @@
 一次对话涉及的三个东西都在这里：
 - router / session_router  HTTP 层（/task、/events、/session）
 - task_service            后台编排（TaskRunner 跑 agent 循环）
-- sse                    进程级单例，维护 (session_id, client_id) → 队列
+- sse                    进程级单例，维护 session_id → 连接队列集合
 """

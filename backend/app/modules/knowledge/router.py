@@ -5,19 +5,20 @@
 """
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 
+from app.core.schemas import OkResponse
 from .deps import KBServiceDep
 from .extract import extract_text
 from .retrieval.factory import get_retriever
+from .schemas import Sharing, DocumentDetail, DocumentItem, DocumentUploadResponse, SearchRequest, SearchResponse
 import asyncio
 import os
-from pydantic import BaseModel
 
 router = APIRouter()
 
 MAX_FILE_BYTES = 5 * 1024 * 1024   # 5MB 护栏：先让"太大"变成清晰失败
 
 
-@router.post("/documents")
+@router.post("/documents", response_model=DocumentUploadResponse)
 async def upload_document(
     svc: KBServiceDep,
     file: UploadFile = File(None),
@@ -53,12 +54,12 @@ async def upload_document(
 
 
 
-@router.get("/documents")
+@router.get("/documents", response_model=list[DocumentItem])
 async def list_documents(svc: KBServiceDep):
     '''获取文档列表'''
     return await svc.list_documents()
 
-@router.get("/documents/{doc_id}")
+@router.get("/documents/{doc_id}", response_model=DocumentDetail)
 async def get_document(doc_id: str, svc: KBServiceDep):
     '''获取文档详情'''
     doc = await svc.get_document(doc_id)
@@ -67,7 +68,14 @@ async def get_document(doc_id: str, svc: KBServiceDep):
     return doc
 
 
-@router.delete("/documents/{doc_id}")
+@router.patch("/documents/{doc_id}/sharing", response_model=OkResponse)
+async def share_document(doc_id: str, body: Sharing, svc: KBServiceDep):
+    if not await svc.share(doc_id, body.is_shared):
+        raise HTTPException(404, "文档不存在")
+    return {"ok": True}
+
+
+@router.delete("/documents/{doc_id}", response_model=OkResponse)
 async def delete_document(doc_id: str, svc: KBServiceDep):
     '''
     删除文档
@@ -77,11 +85,7 @@ async def delete_document(doc_id: str, svc: KBServiceDep):
 
 
 
-class SearchRequest(BaseModel):
-    query: str
-    top_k: int = 5
-
-@router.post("/search")
+@router.post("/search", response_model=SearchResponse)
 async def search_documents(req: SearchRequest):
      """检索调试：不经过 agent，直接看命中排序"""
      hits = await get_retriever().search(req.query, req.top_k)

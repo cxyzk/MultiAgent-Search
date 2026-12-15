@@ -7,7 +7,7 @@
             ref="inputEl"
             v-model="value"
             class="dlg-input"
-            maxlength="60"
+            maxlength="30"
             @keyup.enter="submit"
             @keyup.esc="$emit('cancel')"
         />

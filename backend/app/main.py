@@ -3,7 +3,8 @@ from app.router import api_router
 from contextlib import asynccontextmanager
 import logging
 from app.core.config import settings
-from app.db.session import SessionLocal
+from app.core.schemas import HealthResponse
+from app.db.session import SessionLocal, engine
 from sqlalchemy import update
 from app.db.models import Task
 from app.modules.knowledge.retrieval.rerank import close_client
@@ -32,10 +33,11 @@ async def lifespan(app: FastAPI):
     # 进程退出：优雅关闭共享连接池，避免对端等超时 + ResourceWarning
     await close_client()
     await close_llm_client()
+    await engine.dispose()
 
 app=FastAPI(title="MultiAgent-Search",lifespan=lifespan)
 
-@app.get("/health")
+@app.get("/health", response_model=HealthResponse)
 async def health():
     return {"status": "ok"}
 app.include_router(api_router,prefix="/api")

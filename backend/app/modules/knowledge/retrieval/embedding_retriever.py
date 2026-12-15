@@ -10,7 +10,8 @@ MIN_SIM = 0.3   # 余弦低于该值视为不相关；bge-m3 的经验起点，�
 
 
 class EmbeddingRetriever:
-    def __init__(self) -> None:
+    def __init__(self, *, shared_only=False) -> None:
+        self.shared_only = shared_only
         self._matrix: np.ndarray | None = None
         self._chunks: list[dict] = []
         self._dirty = True
@@ -24,6 +25,7 @@ class EmbeddingRetriever:
                 select(Chunk.id, Chunk.document_id, Chunk.content,
                        Document.title, Chunk.embedding)
                 .join(Document, Document.id == Chunk.document_id)
+                .where(Document.is_shared if self.shared_only else True)
                 .where(Chunk.embedding.is_not(None))
             )).all()
 

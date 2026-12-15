@@ -20,13 +20,12 @@ BASE = "http://127.0.0.1:8001"
 
 async def main(query: str) -> None:
     async with httpx.AsyncClient(base_url=BASE, timeout=120) as client:
-        # 先建立订阅，再提交任务：反了会漏掉最早几个事件
-        async with client.stream("GET", "/api/events/smoke-session") as resp:
-            r = await client.post("/api/task", json={
-                "query": query,
-                "session_id": "smoke-session",
-            })
-            print("提交:", r.json())
+        r = await client.post("/api/task", json={"query": query})
+        r.raise_for_status()
+        task = r.json()
+        async with client.stream("GET", f"/api/events/{task['session_id']}",
+                                 params={"first_task": task["task_id"]}) as resp:
+            print("提交:", task)
             async for line in resp.aiter_lines():
                 if not line.startswith("data: "):
                     continue

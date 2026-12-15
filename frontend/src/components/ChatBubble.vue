@@ -3,23 +3,27 @@
     <div class="bubble-wrap">
       <!-- 思考过程：挂在这条回答上方，默认折叠 -->
       <div v-if="msg.reasoning" class="reasoning">
-        <button class="reasoning-toggle" type="button" @click="reasoningOpen = !reasoningOpen">
-          已思考（用时 {{ msg.reasoningSeconds || 1 }} 秒）
+        <button class="reasoning-toggle" type="button" :aria-expanded="reasoningOpen"
+                @click="reasoningOpen = !reasoningOpen">
+          {{ reasoningLabel }}
           <svg class="reasoning-arrow" :class="{ open: reasoningOpen }" viewBox="0 0 24 24"
                width="12" height="12" fill="none" stroke="currentColor"
                stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 6l6 6-6 6"/>
           </svg>
         </button>
-        <div v-if="reasoningOpen" class="reasoning-body">{{ compactReasoning(msg.reasoning) }}</div>
+        <div v-if="reasoningOpen" class="reasoning-body markdown-body"
+             v-html="reasoningHtml" @click="onContentClick"></div>
       </div>
+      <span v-else-if="thinking" class="thinking-status" role="status">思考中…</span>
       <div
-          v-if="msg.kind === 'assistant'"
+          v-if="msg.kind === 'assistant' && msg.text"
           class="bubble bubble-assistant markdown-body"
           v-html="renderedHtml"
           @click="onContentClick"
       ></div>
-      <div v-else class="bubble" :class="'bubble-' + msg.kind">{{ msg.text }}</div>
+      <div v-else-if="msg.kind !== 'assistant'" class="bubble" :class="'bubble-' + msg.kind">{{ msg.text }}</div>
+      <div v-if="msg.stopped" class="usage-line">已停止</div>
 
       <!-- 用量统计：仅 assistant 最终回答带，一行灰色小字 -->
       <div v-if="msg.kind === 'assistant' && msg.usage" class="usage-line">
@@ -50,13 +54,17 @@
 
 <script setup lang="ts">
 import {computed, ref} from 'vue'
-import {compactReasoning} from '../utils/text'
 import {Marked} from 'marked'
 import hljs from 'highlight.js'
 import DOMPurify from 'dompurify'
 import type {ChatMessage} from '../types/types'
 
 const props = defineProps<{ msg: ChatMessage }>()
+const thinking = computed(() => props.msg.streaming && !props.msg.text)
+const reasoningLabel = computed(() => {
+  if (thinking.value) return '思考中…'
+  return props.msg.reasoningSeconds ? `已思考（用时 ${props.msg.reasoningSeconds} 秒）` : '已思考'
+})
 
 // 点「运行」时把源码抛给 App，由它打开预览抽屉（本组件不碰预览 UI）
 const emit = defineEmits<{ preview: [code: string] }>()
@@ -160,22 +168,59 @@ async function onContentClick(event: MouseEvent): Promise<void> {
 }
 
 // Markdown 渲染管线：自定义 code 渲染（带工具栏）-> 语法高亮 -> DOMPurify 消毒
+const streaming = computed(() => props.msg.streaming)
 const md = new Marked({
   renderer: {
     // marked v13+ 的签名是对象参数：{ text, lang, escaped }
     code({text, lang}) {
-      const language = (lang || '').match(/\S*/)?.[0] ?? ''
-      const highlighted = language && hljs.getLanguage(language)
-          ? hljs.highlight(text, {language}).value
-          : hljs.highlightAuto(text).value   // 模型没标语言时自动探测
+      const label = lang?.trim().split(/\s+/, 1)[0]?.toLowerCase() ?? ''
+      const isHtml = RUNNABLE_LANGS.has(label)
+          || (!label && /^\s*<(?:!doctype\s+html|html)(?=[\s>]|$)/i.test(text))
+      const language = isHtml ? 'html' : label
+      let highlighted: string
+      // HTML 文档常包含内联 CSS 和 JS，超过通用长度限制仍保留高亮。
+      if (isHtml || (text.length <= 12_000 && language && hljs.getLanguage(language))) {
+        highlighted = hljs.highlight(text, {language}).value
+      } else if (!language && !streaming.value && text.length <= 2_000) {
+        // 未标语言时只在结束后自动检测，避免每个增量都尝试所有语言。
+        highlighted = hljs.highlightAuto(text).value
+      } else {
+        highlighted = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      }
       return buildCodeBlock(language, highlighted)
     },
   },
 })
 
-const renderedHtml = computed(() =>
-    DOMPurify.sanitize(md.parse(props.msg.text) as string),
-)
+// 裸 SVG / HTML 文档里的空行会让 Markdown 把画布和缩进源码拆开。
+// 在块级解析前识别文档，流式输出尚未闭合时也按源码展示。
+md.use({
+  extensions: [{
+    name: 'sourceDocument',
+    level: 'block',
+    start(src) {
+      return src.search(/\n(?= {0,3}<(?:svg\b|html\b|!doctype\b|\?xml\b))/i)
+    },
+    tokenizer(src) {
+      const root = /^ {0,3}(?:<\?xml\b[^>]*>\s*)?(?:<!doctype\b[^>]*>\s*)?<(svg|html)(?=[\s/>]|$)/i.exec(src)
+      if (!root) return
+      const lang = root[1]!.toLowerCase()
+      const close = (lang === 'svg' ? /<\/svg\s*>/i : /<\/html\s*>/i).exec(src)
+      const raw = close ? src.slice(0, close.index + close[0].length) : src
+      return {type: 'code', raw, text: raw, lang}
+    },
+  }],
+})
+
+function renderMarkdown(text: string, breaks = false) {
+  return DOMPurify.sanitize(md.parse(text, {async: false, breaks}))
+}
+
+// 每次追加正文都会替换整条消息，单独跟踪文本，避免反复解析已完成的思考过程。
+const answerText = computed(() => props.msg.text)
+const reasoningText = computed(() => props.msg.reasoning ?? '')
+const renderedHtml = computed(() => renderMarkdown(answerText.value))
+const reasoningHtml = computed(() => renderMarkdown(reasoningText.value, true))
 </script>
 
 
@@ -202,8 +247,6 @@ const renderedHtml = computed(() =>
   max-width: 90%;    /* 长问题尽量少换行，到 90% 才折 */
 }
 
-/* 步骤/错误是全宽日志，不受气泡宽度限制 */
-.row-step .bubble-wrap,
 .row-error .bubble-wrap {
   max-width: 100%;
 }
@@ -217,9 +260,15 @@ const renderedHtml = computed(() =>
   justify-content: flex-start;
 }
 
-.row-step {
-  justify-content: flex-start;
-  padding-left: 8px;
+.row-assistant {
+  /* 思考过程、正文和代码框相对输入框两侧等距内缩。 */
+  padding-inline: 8px;
+}
+
+.thinking-status {
+  padding: 4px 0;
+  color: var(--text-2);
+  font-size: 13px;
 }
 
 /* 气泡公共 */
@@ -233,13 +282,14 @@ const renderedHtml = computed(() =>
   word-break: break-word;
 }
 
-/* 用户：蓝底白字，右下角收一个小尖 */
+/* 单行保留胶囊形，多行限制圆角，避免首尾文字贴近弧边。 */
 .bubble-user {
   max-width: 100%;
   min-width: 0;
+  padding: 13px 20px;
   background: var(--accent-wash);
   color: var(--text-1);
-  border-bottom-right-radius: 4px;
+  border-radius: 45px;
 }
 
 /* 最终回答：纯文本流，无背景无阴影，与页面完全融合 */
@@ -251,20 +301,7 @@ const renderedHtml = computed(() =>
   border: none;
   border-radius: 0;
   /* 字号和颜色都由 .bubble / body 统一提供，这里不再重复声明 */
-  /* 左右内缩：正文和代码块都从这里获得呼吸空间。
-     叠加 .message-list 的 16px 后，文字距窗口左缘约 24px */
-  padding-left: 8px;
-  padding-right: 8px;
-}
-
-/* 工具进度：弱视觉的灰色日志字 */
-.bubble-step {
-  background: none;
-  color: var(--text-2);
-  font-size: 13px;
-  font-family: Consolas, monospace;
-  padding: 2px 4px;
-  max-width: 100%;
+  padding-inline: 0;
 }
 
 /* 错误：浅红底 */
@@ -321,9 +358,13 @@ const renderedHtml = computed(() =>
 .markdown-body :deep(.code-lang) {
   font-family: Consolas, monospace;
   text-transform: lowercase;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .markdown-body :deep(.code-actions) {
+  flex-shrink: 0;
   display: flex;
   gap: 2px;
 }
@@ -386,33 +427,17 @@ const renderedHtml = computed(() =>
   border-radius: 0;
   margin: 0;
   padding: 0;
-  overflow-x: auto;
-  /* ★ 必须显式关闭纵向：overflow-x 设为 auto 时，overflow-y 的 visible 会被
-     计算成 auto（CSS 规范），代码块高度差 1px 就会冒出竖滚动条 */
-  overflow-y: hidden;
-}
-
-/* 桌面端：代码软换行，不再横向滚动。
-   表格不受影响 —— 它走自己的 width:max-content + overflow-x 规则。
-   断点与项目 isMobile 的 matchMedia('(max-width: 768px)') 严格互补，不重不漏 */
-@media (min-width: 769px) {
-  .markdown-body :deep(pre) {
-    white-space: pre-wrap;
-    /* 长 token（URL / base64 / 压缩成一行 的 JS）必须允许从任意处断开，
-       否则 pre-wrap 遇到不可断词还是会顶出容器 */
-    overflow-wrap: anywhere;
-    word-break: break-word;    /* 老 Safari 不支持 overflow-wrap:anywhere，兜底 */
-    /* 换行后不该再有任何滚动条（顺带解决 overflow-x:auto 把
-       overflow-y 的 visible 算成 auto、差 1px 就冒竖条的老问题） */
-    overflow: hidden;
-    /* tab 默认 8 格，桌面端容器也装不下几层缩进，统一成 4 格 */
-    tab-size: 4;
-    -moz-tab-size: 4;
-  }
+  /* 保留缩进，长串在框内软换行，不改变复制的源码。 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  tab-size: 4;
 }
 
 /* 块内代码：透明底，颜色全部交给高亮主题 */
 .markdown-body :deep(pre code) {
+  display: block;
+  overflow: visible; /* 覆盖 highlight.js 的横向滚动 */
   background: transparent;
   padding: 12px 16px;
   /* ★ 代码块字号只写在这里：字体实际由 <pre code> 控制，
@@ -559,12 +584,10 @@ const renderedHtml = computed(() =>
   /* 表格在窄屏复用基础样式（max-content + nowrap + 横向滚动），无需额外覆盖 */
 
   /* 移动端：横向滚动条默认隐藏（滑动功能保留，PC 不受影响） */
-  .markdown-body :deep(pre),
   .markdown-body :deep(table) {
     scrollbar-width: none;        /* Firefox */
   }
 
-  .markdown-body :deep(pre)::-webkit-scrollbar,
   .markdown-body :deep(table)::-webkit-scrollbar {
     display: none;                /* WebKit / Android Chrome */
   }

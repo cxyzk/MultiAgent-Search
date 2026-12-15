@@ -1,3 +1,4 @@
+from pydantic import PositiveFloat, PositiveInt, SecretStr, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
 
@@ -12,6 +13,15 @@ class Settings(BaseSettings):
     llm_model: str
     tavily_api_key: str = ""
     db_url: str
+    jwt_secret: SecretStr = Field(min_length=32)
+
+    agent_task_timeout: PositiveFloat = 600
+    agent_model_timeout: PositiveFloat = 120
+    agent_tool_timeout: PositiveFloat = 25
+    agent_max_model_calls: PositiveInt = 16
+    agent_max_tool_calls: PositiveInt = 24
+    agent_model_concurrency: PositiveInt = 3
+    agent_tool_concurrency: PositiveInt = 3
 
     embedding_base_url: str = ""
     embedding_api_key: str = ""

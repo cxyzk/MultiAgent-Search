@@ -1,6 +1,11 @@
 import request from './index'
 
+export async function setSharing(id: string, shared: boolean) {
+    await request.patch('/kb/documents/' + id + '/sharing', {is_shared: shared})
+}
+
 export interface KbDocumentItem {
+    is_shared: boolean
     id: string
     title: string
     source: string | null

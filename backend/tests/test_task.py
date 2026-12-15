@@ -28,10 +28,13 @@ async def test_task_done_and_messages_persisted(mock_agent):
         # 模拟 chat.py 里那个"落到 messages 表"的回调（真实链路靠它写 assistant）
         async with SessionLocal() as db:
             await SessionService(db).append(
-                "s-task", role=msg["role"], content=msg.get("content") or ""
+                "s-task", task_id="tid-done", role=msg["role"], content=msg.get("content") or ""
             )
 
-    await TaskRunner(SessionLocal).job(_req("s-task"), "tid-done", None, None, on_message)
+    runner = TaskRunner(SessionLocal)
+    req = _req("s-task")
+    history = await runner.prepare(req, "tid-done", new_session=True)
+    await runner.job(req, "tid-done", None, None, on_message, history=history)
 
     async with SessionLocal() as db:
         task = await db.get(Task, "tid-done")
@@ -39,6 +42,10 @@ async def test_task_done_and_messages_persisted(mock_agent):
         assert task.status == "done"
         assert task.error is None
 
+        answer = await db.scalar(select(Message).where(
+            Message.task_id == "tid-done", Message.role == "assistant"
+        ))
+        assert isinstance(answer.usage_json, dict)
         roles = [m.role for m in (await db.execute(
             select(Message).where(Message.session_id == "s-task")
         )).scalars()]
@@ -54,10 +61,22 @@ async def test_task_failure_records_error(monkeypatch):
 
     monkeypatch.setattr(ts, "run_main_agent", boom)
 
-    await TaskRunner(SessionLocal).job(_req("s-err", "x"), "tid-err", None, None, None)
+    runner = TaskRunner(SessionLocal)
+    req = _req("s-err", "x")
+    history = await runner.prepare(req, "tid-err", new_session=True)
+    await runner.job(req, "tid-err", None, None, None, history=history)
 
     async with SessionLocal() as db:
         task = await db.get(Task, "tid-err")
         assert task is not None
         assert task.status == "error"
         assert "模型挂了" in (task.error or "")
+
+async def test_tool_calls_jsonb_roundtrip(db_session):
+    sessions = SessionService(db_session)
+    await sessions.ensure_session("jsonb")
+    calls = [{"id": "a", "function": {"name": "search", "arguments": "{}"}}]
+    await sessions.append("jsonb", role="assistant", content="检索中", tool_calls=calls)
+    assert await db_session.scalar(select(Message.tool_calls)) == calls
+    assert await sessions.get_history("jsonb") == []
+    assert await sessions.list_messages("jsonb") == []

@@ -67,6 +67,10 @@
                     {{ d.chunk_count }} 块 · {{ d.created_at.slice(0, 19) }}
                   </div>
                 </div>
+                <label class="share-option" title="允许普通用户在聊天中检索该文档">
+                  <input type="checkbox" :checked="d.is_shared" :disabled="saving"
+                         @click.prevent="toggleSharing(d)">共享
+                </label>
                 <button class="doc-del" title="删除文档" @click="onDelete(d)">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
                        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -104,7 +108,7 @@
 <script setup lang="ts">
 import {ref, watch} from 'vue'
 import {
-  fetchDocuments, fetchDocument, deleteDocument, uploadFile, uploadText, searchKb,
+  setSharing, fetchDocuments, fetchDocument, deleteDocument, uploadFile, uploadText, searchKb,
 } from '../api/kb'
 import type {KbDocumentItem, KbDocumentDetail, KbHit} from '../api/kb'
 import ConfirmDialog from './ConfirmDialog.vue'
@@ -125,6 +129,20 @@ const uploading = ref(false)
 const error = ref('')
 // 删除确认弹窗状态
 const deleteDialog = ref<{ open: boolean; doc: KbDocumentItem | null }>({open: false, doc: null})
+
+const saving = ref(false)
+async function toggleSharing(doc: KbDocumentItem) {
+  saving.value = true
+  try {
+    await setSharing(doc.id, !doc.is_shared)
+    doc.is_shared = !doc.is_shared
+    error.value = ''
+  } catch {
+    error.value = '共享设置更新失败'
+  } finally {
+    saving.value = false
+  }
+}
 
 async function load(): Promise<void> {
   try {
@@ -236,6 +254,7 @@ async function onSearch(): Promise<void> {
 </script>
 
 <style scoped>
+.share-option { flex: none; font-size: 13px; cursor: pointer; accent-color: var(--accent-brand) }
 .kb-mask {
   position: fixed;
   inset: 0;

@@ -11,6 +11,7 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Document, Chunk
+from app.core.context import current_user, admin_scope
 from .chunker import split_text
 from .retrieval.embedding import embed, embedding_enabled
 from .retrieval.embedding_retriever import embedding_retriever
@@ -27,7 +28,7 @@ class KBService:
                            source: str | None = None) -> dict:
         """切分并入库，返回 {id, title, chunks}"""
         doc_id = uuid.uuid4().hex
-        self.db.add(Document(id=doc_id, title=title, source=source))
+        self.db.add(Document(owner_id=current_user.get().id, id=doc_id, title=title, source=source))
         #确定插入顺序的正确性
         await self.db.flush()
         pieces = split_text(content)
@@ -70,7 +71,7 @@ class KBService:
     async def list_titles(self, limit: int = 50) -> list[str]:
         """文档标题清单：喂给主 agent 判断"这个问题属不属于知识库的主题"。"""
         rows = (await self.db.execute(
-            select(Document.title).order_by(Document.created_at.desc()).limit(limit)
+            select(Document.title).where(True if admin_scope() else Document.is_shared).order_by(Document.created_at.desc()).limit(limit)
         )).scalars().all()
         return list(rows)
 
@@ -82,11 +83,11 @@ class KBService:
             .scalar_subquery()
         )
         stmt = (select(Document.id, Document.title, Document.source,
-                       Document.created_at, chunk_count)
+                       Document.created_at, Document.is_shared, chunk_count)
                 .order_by(Document.created_at.desc()))
         rows = (await self.db.execute(stmt)).all()
-        return [{"id": i, "title": t, "source": s, "created_at": str(c), "chunk_count": n}
-                for i, t, s, c, n in rows]
+        return [{"id": i, "title": t, "source": s, "created_at": str(c), "is_shared": shared, "chunk_count": n}
+                for i, t, s, c, shared, n in rows]
 
     async def delete_document(self, document_id: str) -> None:
         row = await self.db.get(Document, document_id)
@@ -94,3 +95,12 @@ class KBService:
             await self.db.delete(row)             # chunks 靠 CASCADE 一并清掉
             await self.db.commit()
             bm25_retriever.mark_dirty()
+            embedding_retriever.mark_dirty()
+
+    async def share(self, document_id: str, shared: bool) -> bool:
+        row = await self.db.get(Document, document_id)
+        if not row:
+            return False
+        row.is_shared = shared
+        await self.db.commit()
+        return True

@@ -46,7 +46,8 @@ class BM25Retriever:
     B = 0.75
     TITLE_WEIGHT = 3      # 标题 token 重复计入的份数：标题命中的片段更可能正是要的
 
-    def __init__(self) -> None:
+    def __init__(self, *, shared_only=False) -> None:
+        self.shared_only = shared_only
         self._chunks: list[dict] = []
         self._df: Counter[str] = Counter()
         self._avg_len = 0.0
@@ -61,6 +62,7 @@ class BM25Retriever:
             rows = (await db.execute(
                 select(Chunk.id, Chunk.document_id, Chunk.content, Document.title)
                 .join(Document, Document.id == Chunk.document_id)
+                .where(Document.is_shared if self.shared_only else True)
             )).all()
         self._chunks = []
         self._df = Counter()

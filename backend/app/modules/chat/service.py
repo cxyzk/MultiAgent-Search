@@ -12,19 +12,28 @@
 
 （SSEService 不在这里：它没有 db 依赖，是进程级单例，住 sse.py。）
 """
-import json
+from sqlalchemy.dialects.postgresql import insert
+import asyncio
+import logging
 import time
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.agent_budget import ModelBudgetExceeded, ModelCallTimeout
+from app.core.config import settings
 from app.core.context import current_task
 from app.core.usage import summarize_task_usage
 from app.db.models import Message, Session, Task
 from app.modules.agent.main import run_main_agent
 from app.modules.knowledge.service import KBService
+from app.core.context import current_user
 from .sse import sse_service
+
+logger = logging.getLogger(__name__)
+USER_STOPPED = "已停止"
 
 
 # ---------------------------- 请求级：持有 AsyncSession ----------------------------
@@ -45,16 +54,19 @@ class SessionService:
 
     async def ensure_session(self, session_id: str, title: str = "") -> None:
         """会话不存在就创建；已存在就跳过"""
-        if await self.db.get(Session, session_id) is None:
-            self.db.add(Session(id=session_id, title=title[:60]))
-            await self.db.commit()
+        await self.db.execute(
+            insert(Session).values(owner_id=current_user.get().id, id=session_id, title=title[:60])
+            .on_conflict_do_nothing(index_elements=[Session.id])
+        )
+        await self.db.commit()
 
     async def append(self, session_id: str, role: str, content: str = "",
-                     tool_calls: str | None = None,
+                     task_id: str | None = None,
+                     tool_calls: list[dict] | None = None,
                      tool_call_id: str | None = None
                      ) -> None:
         self.db.add(Message(
-            session_id=session_id,role=role,content=content,
+            session_id=session_id,task_id=task_id,role=role,content=content,
             tool_calls=tool_calls,tool_call_id=tool_call_id
         ))
         await self.db.execute(
@@ -68,6 +80,7 @@ class SessionService:
         stmt=(select(Message.role,Message.content).where(
             Message.session_id == session_id,
             Message.role.in_(("user", "assistant")),
+            Message.tool_calls.is_(None),
             Message.content != "",  # ← 妙在这：assistant 中间轮 content 为空，天然被滤掉
         )
         .order_by(Message.id.desc())
@@ -80,6 +93,7 @@ class SessionService:
         """侧边栏：最近聊的排前面"""
         stmt = (
             select(Session.id, Session.title, Session.updated_at)
+            .where(Session.owner_id == current_user.get().id)
             .order_by(Session.updated_at.desc())
         )
         rows = (await self.db.execute(stmt)).all()
@@ -89,10 +103,12 @@ class SessionService:
         """给前端恢复聊天记录：正序、同样只展示文本轮"""
         stmt = (
             select(Message.role, Message.content, Message.created_at,
-                   Message.reasoning, Message.usage_json)
+                   Message.reasoning, Message.usage_json, Task.error)
+            .outerjoin(Task, Message.task_id == Task.id)
             .where(
                 Message.session_id == session_id,
                 Message.role.in_(("user", "assistant")),
+                Message.tool_calls.is_(None),
                 Message.content != "",
             )
             .order_by(Message.id.asc())
@@ -100,15 +116,14 @@ class SessionService:
         rows = (await self.db.execute(stmt)).all()
 
         result: list[dict] = []
-        for role, content, created_at, reasoning, usage_json in rows:
+        for role, content, created_at, reasoning, usage_json, task_error in rows:
             item = {"role": role, "content": content, "created_at": str(created_at)}
             if reasoning:
                 item["reasoning"] = reasoning
             if usage_json:
-                try:
-                    item["usage"] = json.loads(usage_json)
-                except json.JSONDecodeError:
-                    pass   # 坏数据不影响回填
+                item["usage"] = usage_json
+            if role == "assistant" and task_error == USER_STOPPED:
+                item["stopped"] = True
             result.append(item)
         return result
 
@@ -119,12 +134,14 @@ class SessionService:
             await self.db.delete(row)
             await self.db.commit()
 
-    async def rename_session(self, session_id: str, title: str) -> None:
+    async def rename_session(self, session_id: str, title: str) -> str | None:
         '''重命名会话'''
-        await self.db.execute(
-            update(Session).where(Session.id == session_id).values(title=title[:60])
+        saved_title = await self.db.scalar(
+            update(Session).where(Session.id == session_id).values(title=title[:30])
+            .returning(Session.title)
         )
         await self.db.commit()
+        return saved_title
 
 
 class TaskService:
@@ -165,6 +182,25 @@ class TaskService:
 # ---------------------- 后台级：持有 session 工厂，自己圈事务 ----------------------
 
 
+class SessionNotFound(Exception):
+    pass
+
+
+@dataclass
+class TaskControl:
+    task_id: str
+    job: asyncio.Task[None] | None = None
+    generation: asyncio.Task[str] | None = None
+    stop_requested: bool = False
+
+    def stop(self) -> None:
+        if self.stop_requested:
+            return
+        self.stop_requested = True
+        if self.generation is not None and not self.generation.done():
+            self.generation.cancel()
+
+
 class TaskRunner:
     """后台级：跑 agent 循环，生命周期远超 HTTP 响应。
 
@@ -177,11 +213,31 @@ class TaskRunner:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._session_factory = session_factory
 
-    async def job(self, req, task_id, on_progress, on_token, on_message, on_reasoning=None) -> None:
+    async def prepare(self, req, task_id: str, *, new_session: bool) -> list[dict]:
+        """提交会话、任务及提问后才允许返回 ID。"""
+        async with self._session_factory.begin() as db:
+            if new_session:
+                db.add(Session(owner_id=current_user.get().id, id=req.session_id, title=req.query[:60]))
+                await db.flush()
+                history = []
+            else:
+                session = await db.get(Session, req.session_id, with_for_update=True)
+                if session is None or session.owner_id != current_user.get().id:
+                    raise SessionNotFound(req.session_id)
+                history = await SessionService(db).get_history(req.session_id)
+                session.updated_at = datetime.now()
+            db.add(Task(id=task_id, session_id=req.session_id, status="running", query=req.query))
+            await db.flush()
+            db.add(Message(session_id=req.session_id, task_id=task_id, role="user", content=req.query))
+        return history
+
+    async def job(self, req, task_id, on_progress, on_token, on_message, on_reasoning=None,
+                  *, history: list[dict], control: TaskControl | None = None) -> None:
         # 把 session/task 放进请求上下文：深层 LLM 调用据此记录归属（并行任务互不串）
         ctx_token = current_task.set({"session_id": req.session_id, "task_id": task_id})
         # 思考过程：透传给前端的同时留一份，任务结束时挂到最终回答上
         reasoning_parts: list[str] = []
+        answer_parts: list[str] = []
         started_at = time.perf_counter()
         first_token_at: float | None = None
 
@@ -192,36 +248,48 @@ class TaskRunner:
 
         async def forward_token(delta: str) -> None:
             nonlocal first_token_at
+            answer_parts.append(delta)
             if first_token_at is None:
                 first_token_at = time.perf_counter()   # 首个回答 token：思考阶段结束
             if on_token:
                 await on_token(delta)
+
+        async def generate() -> str:
+            async with asyncio.timeout(settings.agent_task_timeout):
+                async with self._session_factory() as db:
+                    kb_titles = await KBService(db).list_titles()
+                # 智能搜索：false = 禁止联网（工具会被移除）；true = 允许，是否调用由模型自行决定
+                query = req.query
+                web_search = getattr(req, "web_search", False)
+                return await run_main_agent(query,
+                                              on_progress=on_progress,
+                                              history=history,
+                                              on_token=forward_token,
+                                              on_message=on_message,
+                                              deep_think=getattr(req, "deep_think", False),
+                                              on_reasoning=forward_reasoning,
+                                              allow_search=web_search,
+                                              kb_titles=kb_titles)
+
         try:
-            async with self._session_factory() as db:
-                sessions = SessionService(db)
-                tasks = TaskService(db)
-                # ① 读【旧】历史（此时本次提问还没落库）
-                history = await sessions.get_history(req.session_id)
-                # ② 建会话 + 落 user（两个都不能省，顺序也不能反）
-                await sessions.ensure_session(req.session_id, title=req.query[:60])
-                await sessions.append(req.session_id, role="user", content=req.query)
-                await tasks.create_task(task_id, req.session_id, req.query)
-                # ③ 知识库主题清单：让模型知道"哪些问题该先查库"
-                kb_titles = await KBService(db).list_titles()
-            # 智能搜索：false = 禁止联网（工具会被移除）；true = 允许，是否调用由模型自行决定
-            query = req.query
-            web_search = getattr(req, "web_search", False)
-            result = await run_main_agent(query,
-                                          on_progress=on_progress,
-                                          history=history,
-                                          on_token=forward_token,
-                                          on_message=on_message,
-                                          deep_think=getattr(req, "deep_think", False),
-                                          on_reasoning=forward_reasoning,
-                                          allow_search=web_search,
-                                          kb_titles=kb_titles)
-            async with self._session_factory() as db:
-                await TaskService(db).finish_task(task_id, "done")
+            await sse_service.push(req.session_id, {
+                "type": "started", "task_id": task_id, "query": req.query,
+            })
+            if control is None:
+                result = await generate()
+            else:
+                if not control.stop_requested:
+                    control.generation = asyncio.create_task(generate())
+                    try:
+                        result = await control.generation
+                    except asyncio.CancelledError:
+                        if not control.stop_requested or asyncio.current_task().cancelling():
+                            raise
+                if control.stop_requested and (control.generation is None or control.generation.cancelled()):
+                    await self._save_stopped_answer(
+                        req.session_id, task_id, "".join(answer_parts), "".join(reasoning_parts),
+                    )
+                    return
 
             # ④ 只推送，不再落库（原来的 append(assistant) 删掉）；附上本任务的用量汇总
             usage = await summarize_task_usage(task_id)
@@ -229,27 +297,71 @@ class TaskRunner:
             if first_token_at is not None:
                 usage["thinking_ms"] = int((first_token_at - started_at) * 1000)
             # 展示数据持久化：思考过程 + 用量挂到最后一条 assistant（= 最终回答）
-            async with self._session_factory() as db:
+            async with self._session_factory.begin() as db:
                 last_assistant_id = (
                     select(Message.id)
-                    .where(Message.session_id == req.session_id, Message.role == "assistant")
+                    .where(Message.task_id == task_id, Message.role == "assistant")
                     .order_by(Message.id.desc())
                     .limit(1)
                 ).scalar_subquery()
                 await db.execute(
                     update(Message).where(Message.id == last_assistant_id).values(
                         reasoning="".join(reasoning_parts) or None,
-                        usage_json=json.dumps(usage, ensure_ascii=False) if usage else None,
+                        usage_json=usage or None,
                     )
                 )
-                await db.commit()
-            await sse_service.push(req.session_id, {"type": "result", "task_id": task_id, "content": result, "usage": usage},
-                                   client_id=getattr(req, "client_id", ""))
-        except Exception as e:
-            async with self._session_factory() as db:
-                await TaskService(db).finish_task(task_id, "error", error=str(e))  # ★ 补上这两行
-            # 后台任务的异常没人接，必须自己兜住推给前端，否则前端永远干等
-            await sse_service.push(req.session_id, {"type": "error", "task_id": task_id, "error": str(e)},
-                                   client_id=getattr(req, "client_id", ""))
+                await db.execute(
+                    update(Task).where(Task.id == task_id).values(
+                        status="done", finished_at=datetime.now(),
+                    )
+                )
+            await sse_service.push(req.session_id, {"type": "result", "task_id": task_id, "content": result, "usage": usage})
+        except asyncio.CancelledError:
+            await self._report_failure(req.session_id, task_id, "interrupted", "任务已中断")
+            raise
+        except TimeoutError:
+            await self._report_failure(req.session_id, task_id, "error", "任务执行超时")
+        except (ModelCallTimeout, ModelBudgetExceeded) as exc:
+            await self._report_failure(req.session_id, task_id, "error", str(exc))
+        except Exception as exc:
+            logger.exception("任务 %s 执行失败", task_id)
+            await self._report_failure(
+                req.session_id, task_id, "error", "任务执行失败，请重试", detail=str(exc),
+            )
         finally:
             current_task.reset(ctx_token)   # ★ 复位，避免上下文泄漏到后续任务
+
+    async def _report_failure(self, session_id: str, task_id: str, status: str,
+                              message: str, *, detail: str | None = None) -> None:
+        try:
+            async with self._session_factory() as db:
+                await TaskService(db).finish_task(task_id, status, error=detail or message)
+        except Exception:
+            logger.exception("任务 %s 状态写入失败", task_id)
+        await sse_service.push(session_id, {"type": "error", "task_id": task_id, "error": message})
+
+    async def _save_stopped_answer(self, session_id: str, task_id: str,
+                                   content: str, reasoning: str) -> None:
+        async with self._session_factory.begin() as db:
+            # 模型可能刚完成消息落库，优先使用已经保存的回答。
+            answer = await db.scalar(
+                select(Message).where(
+                    Message.task_id == task_id, Message.role == "assistant",
+                    Message.tool_calls.is_(None), Message.content != "",
+                ).order_by(Message.id.desc()).limit(1)
+            )
+            if answer is not None:
+                content = answer.content
+                answer.reasoning = reasoning or None
+            elif content.strip():
+                db.add(Message(session_id=session_id, task_id=task_id, role="assistant",
+                               content=content, reasoning=reasoning or None))
+                await db.execute(update(Session).where(Session.id == session_id).values(
+                    updated_at=datetime.now(),
+                ))
+            await db.execute(update(Task).where(Task.id == task_id).values(
+                status="interrupted", error=USER_STOPPED, finished_at=datetime.now(),
+            ))
+        await sse_service.push(session_id, {
+            "type": "stopped", "task_id": task_id, "content": content if content.strip() else "",
+        })

@@ -1,37 +1,42 @@
-from fastapi import APIRouter
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException
 
+from app.core.schemas import OkResponse
 from .deps import SessionServiceDep, TaskServiceDep
+from .schemas import RenameBody, RenameResponse, SessionItem, SessionMessage, TaskItem
 
 
 router = APIRouter()
 
 # 列出所有的会话
-@router.get("/session")
+@router.get("/session", response_model=list[SessionItem])
 async def list_sessions(svc: SessionServiceDep):
     return await svc.list_sessions()
 
 # 列出指定会话的所有消息
-@router.get("/session/{session_id}/messages")
+@router.get(
+    "/session/{session_id}/messages",
+    response_model=list[SessionMessage],
+    response_model_exclude_unset=True,
+)
 async def list_messages(session_id: str, svc: SessionServiceDep):
     return await svc.list_messages(session_id)
 
 
 #删除指定的会话
-@router.delete("/session/{session_id}")
+@router.delete("/session/{session_id}", response_model=OkResponse)
 async def delete_session(session_id: str, svc: SessionServiceDep):
     await svc.delete_session(session_id)
     return {"ok": True}
 
 
-class RenameBody(BaseModel):
-    title: str
 @router.patch("/session/{session_id}")
-async def rename_session(session_id:str, body:RenameBody, svc: SessionServiceDep):
-    '''重命名会话'''
-    await svc.rename_session(session_id, body.title)
-    return {"ok": True}
+async def rename_session(session_id: str, body: RenameBody, svc: SessionServiceDep) -> RenameResponse:
+    """重命名会话并返回实际保存的标题。"""
+    title = await svc.rename_session(session_id, body.title)
+    if title is None:
+        raise HTTPException(404, "会话不存在")
+    return RenameResponse(ok=True, title=title)
 
-@router.get("/session/{session_id}/tasks")
+@router.get("/session/{session_id}/tasks", response_model=list[TaskItem])
 async def list_tasks(session_id: str, svc: TaskServiceDep):
     return await svc.list_tasks(session_id)

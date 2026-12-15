@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MultiAgent-Search · 账号交互预览</title>
+<link rel="stylesheet" href="../frontend/src/style.css">
+<style>
+body{margin:0;font:15px/1.6 system-ui,sans-serif;color:var(--text-1);display:flex;height:100dvh}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:10px 14px;border-radius:12px}
+button:hover{background:var(--bg-hover-strong)}
+aside{width:261px;background:var(--bg-sunken);padding:24px 16px;display:flex;flex-direction:column;gap:16px}
+aside strong{padding:0 10px}aside footer{margin-top:auto;border-top:1px solid var(--border);padding-top:12px}
+footer button{width:100%;text-align:left}small,section,p{color:var(--text-2)}
+main{flex:1;min-width:0;display:flex;flex-direction:column;padding:16px}
+header{display:flex;align-items:center;justify-content:space-between}
+article{margin:auto;width:min(680px,100%);text-align:center;padding-bottom:8vh}
+h1{font-size:26px;font-weight:550}h2{margin:0;font-size:23px}
+.box,dialog{background:var(--bg-raised);border:1px solid var(--border);border-radius:20px;box-shadow:0 6px 32px var(--shadow-color-1);padding:20px}
+.box{text-align:left;color:var(--text-2)}.box div{text-align:right;margin-top:26px}
+.primary{background:var(--accent-brand);color:var(--on-accent)}.primary:hover{background:var(--accent)}
+dialog{width:min(396px,94vw);padding:30px;color:inherit}
+dialog::backdrop{background:var(--mask)}
+label{display:block;margin:14px 0;font-size:14px}
+input{display:block;margin-top:5px;width:100%;font:inherit;border:1px solid var(--border-strong);padding:11px;border-radius:10px;background:var(--bg-sunken)}
+dialog .primary{width:100%;margin:10px 0}
+#close{float:right;font-size:20px;padding:0 8px}
+#avatar{background:var(--accent-wash);color:var(--accent-brand);border-radius:50%;padding:8px 12px;margin-right:8px}
+#logout{color:var(--danger);background:var(--bg-raised)}
+#toggle{display:none}
+@media(max-width:768px){
+aside{display:none;position:fixed;inset:0 auto 0 0;z-index:2}
+body.open aside{display:flex}body.open main{background:var(--bg-hover)}
+#toggle{display:block}dialog{margin:auto auto 0;width:100%;max-width:100%;border-radius:22px 22px 0 0;padding-bottom:max(28px,env(safe-area-inset-bottom))}
+}
+</style>
+<body>
+<aside>
+ <strong>MultiAgent-Search</strong>
+ <section id="history" hidden>＋　开启新会话<br><br><div id="adminData" hidden>▤　知识库管理<p><small>仅管理员可添加资料</small></p><small>历史会话</small><p>项目架构梳理</p><p>周报整理</p></div><small id="emptyHistory">暂无会话</small></section>
+ <footer>
+  <button id="logout" hidden>退出登录</button>
+  <button id="account"><span id="avatar">人</span><span id="name">登录账号</span></button>
+ </footer>
+</aside>
+<main>
+ <header><button id="toggle" aria-label="侧边栏">◫</button><small>交互原型 · 仅使用示例数据</small><button id="entry">登录</button></header>
+ <article>
+  <h1 id="welcome">今天有什么安排？</h1>
+  <div class="box"><span id="prompt">登录后即可提问和查看自己的历史对话</span>
+  <div><button class="primary" id="start">登录并开始</button></div></div>
+ </article>
+</main>
+<dialog aria-labelledby="title">
+ <button id="close" aria-label="关闭">×</button>
+ <h2 id="title">登录账号</h2>
+ <p>选择示例身份，预览不同的侧边栏。</p>
+ <label>预览身份 <select id="role"><option value="admin">管理员</option><option value="user">普通用户</option></select></label>
+ <label>邮箱<input id="email" readonly value="admin@example.com"></label>
+ <label>密码<input readonly value="••••••••••••"></label>
+ <button class="primary" id="submit">模拟登录</button>
+ <small>只读演示，不会提交或保存账号信息。</small>
+</dialog>
+<script>
+const el=id=>document.getElementById(id), modal=document.querySelector('dialog')
+let logged=false
+function login(){
+ document.body.classList.remove('open')
+ modal.showModal()
+}
+el('role').onchange=()=>{el('email').value=el('role').value+'@example.com'}
+function render(active){
+ const admin=active && el('role').value==='admin'
+ el('adminData').hidden=!admin
+ el('emptyHistory').hidden=!active || admin
+ logged=active
+ for(const id of ['start','entry']) el(id).hidden=active
+ el('history').hidden=!active
+ el('logout').hidden=true
+ el('avatar').textContent=admin?'管':active?'林':'人'
+ el('name').textContent=admin?'管理员　 ···':active?'林小雨　 ···':'登录账号'
+ el('prompt').textContent=active?'给 MultiAgent-Search 发送消息':'登录后即可提问和查看自己的历史对话'
+ el('welcome').textContent=admin?'管理员，欢迎回来':active?'小雨，今天有什么安排？':'今天有什么安排？'
+ document.body.classList.remove('open')
+}
+el('account').onclick=()=>logged?el('logout').toggleAttribute('hidden'):login()
+el('toggle').onclick=()=>document.body.classList.toggle('open')
+document.querySelector('main').addEventListener('click',e=>{if(e.target!==el('toggle'))document.body.classList.remove('open')})
+el('entry').onclick=el('start').onclick=login
+el('close').onclick=()=>modal.close()
+el('submit').onclick=()=>{modal.close();render(true)}
+el('logout').onclick=()=>render(false)
+</script>
+</body></html>
