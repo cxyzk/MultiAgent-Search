@@ -10,11 +10,11 @@ _DIR = Path(__file__).resolve().parent
 
 MAIN_AGENT_PROMPT_TEMPLATE = load(_DIR, "main")
 SEARCH_AGENT_PROMPT_TEMPLATE = load(_DIR, "search")
-WEATHER_AGENT_PROMPT = load(_DIR, "weather")
+WEATHER_AGENT_PROMPT_TEMPLATE = load(_DIR, "weather")
 
 __all__ = [
     "MAIN_AGENT_PROMPT_TEMPLATE",
     "SEARCH_AGENT_PROMPT_TEMPLATE",
-    "WEATHER_AGENT_PROMPT",
+    "WEATHER_AGENT_PROMPT_TEMPLATE",
     "render",
 ]

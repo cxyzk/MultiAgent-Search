@@ -5,7 +5,7 @@ import logging
 from app.core.config import settings
 from app.core.schemas import HealthResponse
 from app.db.session import SessionLocal, engine
-from sqlalchemy import update
+from sqlalchemy import func, update
 from app.db.models import Task
 from app.modules.knowledge.retrieval.rerank import close_client
 from app.core.llm import close_llm_client
@@ -19,7 +19,7 @@ async def lifespan(app: FastAPI):
     # 启动善后：上次进程退出时还在 running 的任务，标记为 interrupted
     async with SessionLocal() as db:
         await db.execute(
-            update(Task).where(Task.status == "running").values(status="interrupted")
+            update(Task).where(Task.status == "running").values(status="interrupted", finished_at=func.now())
         )
         await db.commit()
 

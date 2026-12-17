@@ -17,18 +17,24 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+from functools import partial
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.agent_budget import ModelBudgetExceeded, ModelCallTimeout
 from app.core.config import settings
 from app.core.context import current_task
 from app.core.usage import summarize_task_usage
-from app.db.models import Message, Session, Task
+from app.db.models import Message, Session, Task, TaskTraceEvent
 from app.modules.agent.main import run_main_agent
+from app.modules.agent.trace import trace_sink
 from app.modules.knowledge.service import KBService
+from app.modules.memory.context_builder import HistoryLoader
+from app.modules.memory.evidence import reference_urls
+from app.modules.memory.service import load_history, recent_history
 from app.core.context import current_user
 from .sse import sse_service
 
@@ -40,14 +46,12 @@ USER_STOPPED = "已停止"
 
 
 class SessionService:
-    """持久化版会话历史：写侧全量轨迹，读侧只挑文本轮
+    """持久化版会话历史：写侧保存主图消息，读侧只挑文本轮
 
     构造时注入本请求的 AsyncSession，方法内统一用 self.db。约定：
     - 实例寿命 = 请求寿命：别缓存、别塞进后台任务、别跨协程共享（AsyncSession 非并发安全）
     - 仍由各方法自己 commit，保持原有事务节奏，不在这里做统一的 UoW 收口
     """
-
-    MAX_MESSAGES = 20  # 回填上限，超出丢最老的（现在丢在 SQL 的 LIMIT 里）
 
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -71,23 +75,14 @@ class SessionService:
         ))
         await self.db.execute(
             update(Session).where(Session.id == session_id)
-            .values(updated_at=datetime.now())
+            .values(updated_at=datetime.now(UTC))
         )
         await self.db.commit()
 
-    async def get_history(self, session_id: str, limit: int = MAX_MESSAGES) -> list[dict]:
-        """回填给 LLM：只取文本轮，倒序切最近 N 条再反转成正序"""
-        stmt=(select(Message.role,Message.content).where(
-            Message.session_id == session_id,
-            Message.role.in_(("user", "assistant")),
-            Message.tool_calls.is_(None),
-            Message.content != "",  # ← 妙在这：assistant 中间轮 content 为空，天然被滤掉
-        )
-        .order_by(Message.id.desc())
-        .limit(limit)
-        )
-        rows=(await self.db.execute(stmt)).all()
-        return [{"role": r, "content": c} for r, c in reversed(rows)]
+    async def get_history(self, session_id: str, limit: int | None = None) -> list[dict]:
+        """倒序读取已完成的问答，旧数据缺少 task_id 时按相邻角色配对。"""
+        messages, _ = await recent_history(self.db, session_id, settings.agent_history_tokens, limit)
+        return messages
 
     async def list_sessions(self) -> list[dict]:
         """侧边栏：最近聊的排前面"""
@@ -97,13 +92,15 @@ class SessionService:
             .order_by(Session.updated_at.desc())
         )
         rows = (await self.db.execute(stmt)).all()
-        return [{"id": i, "title": t, "updated_at": str(u)} for i, t, u in rows]
+        return [{"id": i, "title": t, "updated_at": u} for i, t, u in rows]
 
     async def list_messages(self, session_id: str) -> list[dict]:
         """给前端恢复聊天记录：正序、同样只展示文本轮"""
         stmt = (
             select(Message.role, Message.content, Message.created_at,
-                   Message.reasoning, Message.usage_json, Task.error)
+                   Message.reasoning, Message.usage_json, Task.error, Message.task_id,
+                   select(TaskTraceEvent.task_id)
+                   .where(TaskTraceEvent.task_id == Message.task_id).exists())
             .outerjoin(Task, Message.task_id == Task.id)
             .where(
                 Message.session_id == session_id,
@@ -116,8 +113,12 @@ class SessionService:
         rows = (await self.db.execute(stmt)).all()
 
         result: list[dict] = []
-        for role, content, created_at, reasoning, usage_json, task_error in rows:
-            item = {"role": role, "content": content, "created_at": str(created_at)}
+        for role, content, created_at, reasoning, usage_json, task_error, task_id, has_trace in rows:
+            item = {"role": role, "content": content, "created_at": created_at}
+            if task_id:
+                item["task_id"] = task_id
+            if role == "user" and has_trace:
+                item["has_trace"] = True
             if reasoning:
                 item["reasoning"] = reasoning
             if usage_json:
@@ -150,6 +151,21 @@ class TaskService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def get_trace(self, session_id: str, task_id: str) -> dict | None:
+        stmt = (
+            select(Task.status, TaskTraceEvent)
+            .outerjoin(TaskTraceEvent, TaskTraceEvent.task_id == Task.id)
+            .where(Task.session_id == session_id, Task.id == task_id)
+            .order_by(TaskTraceEvent.seq)
+        )
+        rows = (await self.db.execute(stmt)).all()
+        if not rows:
+            return None
+        return {
+            "status": rows[0].status,
+            "events": [event.as_event() for _, event in rows if event is not None],
+        }
+
     async def create_task(self, task_id: str, session_id: str, query: str) -> None:
         """任务开始：落一条 running 记录"""
         self.db.add(Task(id=task_id, session_id=session_id, status="running", query=query))
@@ -159,7 +175,7 @@ class TaskService:
         """任务收尾：done / error，记录结束时间"""
         await self.db.execute(
             update(Task).where(Task.id == task_id)
-            .values(status=status, error=error, finished_at=datetime.now())
+            .values(status=status, error=error, finished_at=datetime.now(UTC))
         )
         await self.db.commit()
 
@@ -174,7 +190,7 @@ class TaskService:
         rows = (await self.db.execute(stmt)).all()
         return [
             {"id": i, "status": s, "query": q, "error": e,
-             "created_at": str(c), "finished_at": str(f) if f else None}
+             "created_at": c, "finished_at": f}
             for i, s, q, e, c, f in rows
         ]
 
@@ -213,26 +229,27 @@ class TaskRunner:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._session_factory = session_factory
 
-    async def prepare(self, req, task_id: str, *, new_session: bool) -> list[dict]:
+    async def prepare(self, req, task_id: str, *, new_session: bool) -> HistoryLoader | None:
         """提交会话、任务及提问后才允许返回 ID。"""
         async with self._session_factory.begin() as db:
             if new_session:
                 db.add(Session(owner_id=current_user.get().id, id=req.session_id, title=req.query[:60]))
                 await db.flush()
-                history = []
+                history = None
             else:
                 session = await db.get(Session, req.session_id, with_for_update=True)
                 if session is None or session.owner_id != current_user.get().id:
                     raise SessionNotFound(req.session_id)
-                history = await SessionService(db).get_history(req.session_id)
-                session.updated_at = datetime.now()
+                # 等主图算出实际窗口后再加载，避免在持有会话行锁时调用摘要模型。
+                history = partial(load_history, self._session_factory, req.session_id)
+                session.updated_at = datetime.now(UTC)
             db.add(Task(id=task_id, session_id=req.session_id, status="running", query=req.query))
             await db.flush()
             db.add(Message(session_id=req.session_id, task_id=task_id, role="user", content=req.query))
         return history
 
     async def job(self, req, task_id, on_progress, on_token, on_message, on_reasoning=None,
-                  *, history: list[dict], control: TaskControl | None = None) -> None:
+                  *, history: HistoryLoader | list[dict] | None, control: TaskControl | None = None) -> None:
         # 把 session/task 放进请求上下文：深层 LLM 调用据此记录归属（并行任务互不串）
         ctx_token = current_task.set({"session_id": req.session_id, "task_id": task_id})
         # 思考过程：透传给前端的同时留一份，任务结束时挂到最终回答上
@@ -240,6 +257,26 @@ class TaskRunner:
         answer_parts: list[str] = []
         started_at = time.perf_counter()
         first_token_at: float | None = None
+        trace_lock = asyncio.Lock()
+        trace_seq = 0
+        trace_failed = False
+
+        async def write_trace(payload: dict) -> None:
+            nonlocal trace_seq, trace_failed
+            async with trace_lock:
+                if trace_failed:
+                    return
+                trace_seq += 1
+                try:
+                    async with self._session_factory.begin() as db:
+                        db.add(TaskTraceEvent.from_event(task_id, trace_seq, payload))
+                except SQLAlchemyError:
+                    trace_failed = True
+                    logger.exception("任务 %s 轨迹写入失败", task_id)
+                    return
+                await sse_service.push(req.session_id, {
+                    **payload, "type": "trace", "task_id": task_id, "seq": trace_seq,
+                })
 
         async def forward_reasoning(delta: str) -> None:
             reasoning_parts.append(delta)
@@ -263,7 +300,8 @@ class TaskRunner:
                 web_search = getattr(req, "web_search", False)
                 return await run_main_agent(query,
                                               on_progress=on_progress,
-                                              history=history,
+                                              history=history if isinstance(history, list) else [],
+                                              history_loader=history if callable(history) else None,
                                               on_token=forward_token,
                                               on_message=on_message,
                                               deep_think=getattr(req, "deep_think", False),
@@ -271,6 +309,7 @@ class TaskRunner:
                                               allow_search=web_search,
                                               kb_titles=kb_titles)
 
+        trace_token = trace_sink.set(write_trace)
         try:
             await sse_service.push(req.session_id, {
                 "type": "started", "task_id": task_id, "query": req.query,
@@ -308,11 +347,12 @@ class TaskRunner:
                     update(Message).where(Message.id == last_assistant_id).values(
                         reasoning="".join(reasoning_parts) or None,
                         usage_json=usage or None,
+                        reference_urls=reference_urls(result),
                     )
                 )
                 await db.execute(
                     update(Task).where(Task.id == task_id).values(
-                        status="done", finished_at=datetime.now(),
+                        status="done", finished_at=datetime.now(UTC),
                     )
                 )
             await sse_service.push(req.session_id, {"type": "result", "task_id": task_id, "content": result, "usage": usage})
@@ -329,6 +369,7 @@ class TaskRunner:
                 req.session_id, task_id, "error", "任务执行失败，请重试", detail=str(exc),
             )
         finally:
+            trace_sink.reset(trace_token)
             current_task.reset(ctx_token)   # ★ 复位，避免上下文泄漏到后续任务
 
     async def _report_failure(self, session_id: str, task_id: str, status: str,
@@ -357,10 +398,10 @@ class TaskRunner:
                 db.add(Message(session_id=session_id, task_id=task_id, role="assistant",
                                content=content, reasoning=reasoning or None))
                 await db.execute(update(Session).where(Session.id == session_id).values(
-                    updated_at=datetime.now(),
+                    updated_at=datetime.now(UTC),
                 ))
             await db.execute(update(Task).where(Task.id == task_id).values(
-                status="interrupted", error=USER_STOPPED, finished_at=datetime.now(),
+                status="interrupted", error=USER_STOPPED, finished_at=datetime.now(UTC),
             ))
         await sse_service.push(session_id, {
             "type": "stopped", "task_id": task_id, "content": content if content.strip() else "",

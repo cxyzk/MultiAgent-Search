@@ -1,6 +1,6 @@
 from sqlalchemy.dialects.postgresql import JSONB
 from datetime import datetime
-from sqlalchemy import BigInteger, Identity, ForeignKey, Index, String, Text, LargeBinary
+from sqlalchemy import BigInteger, DateTime, Identity, ForeignKey, Index, String, Text, LargeBinary, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -22,7 +22,7 @@ class AuthSession(Base):
     __tablename__ = "auth_sessions"
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    expires_at: Mapped[datetime] = mapped_column(index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class Session(Base):
@@ -32,8 +32,21 @@ class Session(Base):
     # uuid生成的会话id
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     title: Mapped[str] = mapped_column(String(64), default='')
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now)
-    updated_at: Mapped[datetime] = mapped_column(default=datetime.now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SessionMemory(Base):
+    __tablename__ = "session_memories"
+
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), primary_key=True,
+    )
+    state_json: Mapped[dict] = mapped_column(JSONB)
+    last_message_id: Mapped[int]
+    token_count: Mapped[int]
+    version: Mapped[int]
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Message(Base):
@@ -50,7 +63,8 @@ class Message(Base):
     # 展示用：思考过程（多轮合并）与任务用量汇总 JSON，只落在最终回答那条上
     reasoning: Mapped[str | None] = mapped_column(Text)
     usage_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now)
+    reference_urls: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     # 最热的查询是"取某会话最近 N 条"，这个联合索引刚好覆盖
     __table_args__ = (Index("idx_msg_session", "session_id", "id"),)
@@ -66,10 +80,49 @@ class Task(Base):
     status: Mapped[str] = mapped_column(String(16))
     query: Mapped[str] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now)
-    finished_at: Mapped[datetime | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (Index("idx_task_session", "session_id", "created_at"),)
+
+
+class TaskTraceEvent(Base):
+    __tablename__ = "task_trace_events"
+
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True,
+    )
+    seq: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    step_id: Mapped[str] = mapped_column(String(64))
+    parent_step_id: Mapped[str | None] = mapped_column(String(64))
+    agent: Mapped[str] = mapped_column(String(64))
+    step: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))
+    duration_ms: Mapped[int | None]
+    payload: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("idx_trace_task_step", "task_id", "step_id", "seq"),)
+
+    @classmethod
+    def from_event(cls, task_id: str, seq: int, event: dict):
+        extra = event.copy()
+        return cls(
+            task_id=task_id, seq=seq, step_id=extra.pop("step_id"),
+            parent_step_id=extra.pop("parent_step_id"), agent=extra.pop("agent"),
+            step=extra.pop("step"), status=extra.pop("status"),
+            duration_ms=extra.pop("duration_ms", None), payload=extra,
+        )
+
+    def as_event(self) -> dict:
+        event = {
+            **self.payload, "type": "trace", "task_id": self.task_id, "seq": self.seq,
+            "step_id": self.step_id, "parent_step_id": self.parent_step_id,
+            "agent": self.agent, "step": self.step, "status": self.status,
+        }
+        if self.duration_ms is not None:
+            event["duration_ms"] = self.duration_ms
+        return event
 
 
 class Document(Base):
@@ -80,7 +133,7 @@ class Document(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     title: Mapped[str] = mapped_column(String(256))
     source: Mapped[str | None] = mapped_column(String(256))
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Chunk(Base):
@@ -107,4 +160,4 @@ class LlmCall(Base):
     cache_hit_tokens: Mapped[int] = mapped_column(default=0)
     reasoning_tokens: Mapped[int] = mapped_column(default=0)
     latency_ms: Mapped[int] = mapped_column(default=0)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

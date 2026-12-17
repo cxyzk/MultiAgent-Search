@@ -23,6 +23,8 @@ export interface ChatMessage {
   id: number
   kind: MessageKind
   text: string
+  taskId?: string
+  hasTrace?: boolean
   streaming?: boolean
   stopped?: boolean
   citations?: Citation[]   // 仅 assistant 消息可能带，渲染"参考片段"
@@ -31,9 +33,31 @@ export interface ChatMessage {
   reasoningSeconds?: number // 本次任务的 LLM 耗时（秒），用于"已思考（用时 N 秒）"
 }
 
+export type TaskStatus = 'running' | 'done' | 'error' | 'interrupted'
+export type TraceStatus = TaskStatus | 'partial' | 'empty' | 'timeout'
+
+export interface TraceEvent {
+  type: 'trace'
+  task_id: string
+  seq: number
+  step_id: string
+  parent_step_id: string | null
+  agent: string
+  step: string
+  status: TraceStatus
+  duration_ms?: number | null
+  count?: number | null
+}
+
+export interface TaskTrace {
+  status: TaskStatus
+  events: TraceEvent[]
+}
+
 // 后端 sse 推送的事件：按 type 可辨识的联合类型，和后端协议一一对应
 export type ServerEvent =
   | { type: 'started'; query: string; task_id: string }
+  | TraceEvent
   | { type: 'progress'; round: number; tools: string[]; args?: string[]; task_id: string }
   | { type: 'tool_result'; tool: string; task_id: string }
   | { type: 'citations'; tool: string; items: Citation[]; task_id: string }

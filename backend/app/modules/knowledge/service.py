@@ -64,7 +64,7 @@ class KBService:
         )).all()
         return {
             "id": doc.id, "title": doc.title, "source": doc.source,
-            "created_at": str(doc.created_at),
+            "created_at": doc.created_at,
             "chunks": [{"seq": s, "content": c} for s, c in rows],
         }
 
@@ -86,7 +86,7 @@ class KBService:
                        Document.created_at, Document.is_shared, chunk_count)
                 .order_by(Document.created_at.desc()))
         rows = (await self.db.execute(stmt)).all()
-        return [{"id": i, "title": t, "source": s, "created_at": str(c), "is_shared": shared, "chunk_count": n}
+        return [{"id": i, "title": t, "source": s, "created_at": c, "is_shared": shared, "chunk_count": n}
                 for i, t, s, c, shared, n in rows]
 
     async def delete_document(self, document_id: str) -> None:

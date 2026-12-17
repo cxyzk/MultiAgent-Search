@@ -63,7 +63,7 @@ async def create_task(req: TaskRequest, runner: TaskRunnerDep,
         # 思考过程单独推（reasoning_content），前端折叠展示，不和正文混在一起
         await sse_service.push(req.session_id, {"type": "reasoning", "task_id": task_id, "delta": delta})
 
-    # ★ 全量轨迹落库钩子：loop 每产生一条消息就调一次
+    # 主图消息落库钩子，子图的展示轨迹由 TaskRunner 单独保存。
     async def on_message(msg: dict) -> None:
         tool_calls = msg.get("tool_calls")
         async with db_factory() as db:

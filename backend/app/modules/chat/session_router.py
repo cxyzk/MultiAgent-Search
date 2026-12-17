@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.core.schemas import OkResponse
 from .deps import SessionServiceDep, TaskServiceDep
-from .schemas import RenameBody, RenameResponse, SessionItem, SessionMessage, TaskItem
+from .schemas import RenameBody, RenameResponse, SessionItem, SessionMessage, TaskItem, TaskTrace
 
 
 router = APIRouter()
@@ -40,3 +40,15 @@ async def rename_session(session_id: str, body: RenameBody, svc: SessionServiceD
 @router.get("/session/{session_id}/tasks", response_model=list[TaskItem])
 async def list_tasks(session_id: str, svc: TaskServiceDep):
     return await svc.list_tasks(session_id)
+
+
+@router.get(
+    "/session/{session_id}/tasks/{task_id}/trace",
+    response_model=TaskTrace,
+    response_model_exclude_unset=True,
+)
+async def get_task_trace(session_id: str, task_id: str, svc: TaskServiceDep):
+    trace = await svc.get_trace(session_id, task_id)
+    if trace is None:
+        raise HTTPException(404, "任务不存在")
+    return trace

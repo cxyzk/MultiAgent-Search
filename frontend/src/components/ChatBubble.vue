@@ -4,7 +4,7 @@
       <!-- 思考过程：挂在这条回答上方，默认折叠 -->
       <div v-if="msg.reasoning" class="reasoning">
         <button class="reasoning-toggle" type="button" :aria-expanded="reasoningOpen"
-                @click="reasoningOpen = !reasoningOpen">
+                @click="toggleReasoning">
           {{ reasoningLabel }}
           <svg class="reasoning-arrow" :class="{ open: reasoningOpen }" viewBox="0 0 24 24"
                width="12" height="12" fill="none" stroke="currentColor"
@@ -67,13 +67,18 @@ const reasoningLabel = computed(() => {
 })
 
 // 点「运行」时把源码抛给 App，由它打开预览抽屉（本组件不碰预览 UI）
-const emit = defineEmits<{ preview: [code: string] }>()
+const emit = defineEmits<{ preview: [code: string], reasoningToggle: [] }>()
 
 // 引用列表的展开状态，每条消息独立
 const open = ref(false)
 
 // 思考过程的折叠状态（历史消息默认收起，省空间）
 const reasoningOpen = ref(false)
+
+function toggleReasoning() {
+  reasoningOpen.value = !reasoningOpen.value
+  emit('reasoningToggle')
+}
 
 /** 1234 → "1.2k"；不足千直接显示 */
 function formatTokens(n: number): string {
@@ -262,7 +267,7 @@ const reasoningHtml = computed(() => renderMarkdown(reasoningText.value, true))
 
 .row-assistant {
   /* 思考过程、正文和代码框相对输入框两侧等距内缩。 */
-  padding-inline: 8px;
+  padding-inline: var(--assistant-content-inset, 8px);
 }
 
 .thinking-status {

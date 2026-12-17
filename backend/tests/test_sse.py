@@ -140,6 +140,7 @@ async def test_user_stop_persists_partial_answer_and_broadcasts(client, monkeypa
     import json
     from uuid import uuid4
 
+    from app.modules.agent.trace import trace_step
     from app.modules.chat import service
     from app.modules.chat.router import _active
 
@@ -150,17 +151,28 @@ async def test_user_stop_persists_partial_answer_and_broadcasts(client, monkeypa
     async def slow_agent(query, on_token, **kwargs):
         if partial:
             await on_token(partial)
-        generating.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            cancelled.set()
+        async with trace_step("main_agent", "search_agent"):
+            async with trace_step("search_agent", "plan"):
+                pass
+            async with trace_step("search_agent", "search"):
+                generating.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
 
     monkeypatch.setattr(service, "run_main_agent", slow_agent)
     response = await client.post("/api/task", json={"query": "stop me"})
     assert response.status_code == 200
     sid, tid = response.json()["session_id"], response.json()["task_id"]
     await asyncio.wait_for(generating.wait(), 2)
+    trace_url = f"/api/session/{sid}/tasks/{tid}/trace"
+    active_trace = (await client.get(trace_url)).json()
+    assert active_trace["status"] == "running"
+    assert [event["seq"] for event in active_trace["events"]] == [1, 2, 3, 4]
+    assert active_trace["events"][-1]["status"] == "running"
+    assert active_trace["events"][-1]["parent_step_id"] == active_trace["events"][0]["step_id"]
+    assert (await client.get(f"/api/session/{sid}/tasks/missing/trace")).status_code == 404
     tabs = [sse_service.generate(sid, tid), sse_service.generate(sid)]
     for tab in tabs:
         await anext(tab)
@@ -171,19 +183,28 @@ async def test_user_stop_persists_partial_answer_and_broadcasts(client, monkeypa
         expected = {"task_id": tid, "status": "interrupted"}
         assert first.json() == second.json() == expected
         assert cancelled.is_set()
+        buffered_trace = []
         for tab in tabs:
             async with asyncio.timeout(2):
                 async for frame in tab:
                     event = json.loads(frame[6:])
+                    if event["type"] == "trace":
+                        buffered_trace.append(event)
                     if event["type"] == "stopped":
                         assert event == {"type": "stopped", "task_id": tid, "content": partial}
                         break
 
         tasks = (await client.get(f"/api/session/{sid}/tasks")).json()
         assert tasks[0]["status"] == "interrupted"
-        assert tasks[0]["finished_at"]
+        assert tasks[0]["created_at"].endswith("Z")
+        assert tasks[0]["finished_at"].endswith("Z")
+        assert buffered_trace == active_trace["events"]
+        assert (await client.get(trace_url)).json() == {**active_trace, "status": "interrupted"}
         messages = (await client.get(f"/api/session/{sid}/messages")).json()
         assert len(messages) == (2 if partial else 1)
+        assert messages[0]["task_id"] == tid
+        assert messages[0]["created_at"].endswith("Z")
+        assert messages[0]["has_trace"] is True
         if partial:
             assert messages[-1]["content"] == partial
             assert messages[-1]["stopped"] is True

@@ -13,7 +13,7 @@ class SearchAgentArgs(BaseModel):
 
 
 class WeatherAgentArgs(BaseModel):
-    query: str = Field(description="要查询的天气问题，例如：北京今天的天气")
+    query: str = Field(description="要查询的天气问题，例如：北京今天的天气、纽约明天的天气、上海未来三天天气")
 
 
 class KbSearchArgs(BaseModel):
@@ -21,6 +21,10 @@ class KbSearchArgs(BaseModel):
 
     query: str = Field(description="检索用的关键词或短句，只写主体，不要带“帮我查一下”这类话")
     top_k: int = Field(5, ge=1, le=20, description="返回片段数，默认 5")
+
+
+class FetchUrlArgs(BaseModel):
+    url: str = Field(min_length=1, max_length=2048, description="要读取的公开 HTTP 或 HTTPS 网页地址")
 
 
 class TavilySearchArgs(BaseModel):
@@ -38,4 +42,18 @@ class TavilySearchArgs(BaseModel):
 class WeatherArgs(BaseModel):
     """get_weather 的参数。"""
 
-    city: str = Field(description="城市名称，例如：北京、上海、哈尔滨")
+    city: str = Field(
+        description="城市名称。国内城市用中文（如 北京、上海）；国外城市用英文或当地语言名"
+                    "（如 New York、Tokyo、London），避免简体中文名查不到"
+    )
+    date: str = Field(
+        default="today",
+        description="起始日期：today（今天，默认）/ tomorrow（明天）/ yesterday（昨天）"
+                    "或 YYYY-MM-DD",
+    )
+    days: int = Field(
+        default=1,
+        ge=1,
+        le=16,
+        description="从起始日期起连续查询的天数，默认 1；问「未来三天」时传 3（最多 16 天）",
+    )

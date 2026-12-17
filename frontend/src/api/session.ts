@@ -1,5 +1,5 @@
 import request from './index'
-import type {UsageInfo} from '../types/types'
+import type {TaskStatus, TaskTrace, UsageInfo} from '../types/types'
 
 export interface TaskSubmitResponse {
     task_id: string,
@@ -25,6 +25,8 @@ export interface SessionMessage {
     role: 'user' | 'assistant'
     content: string
     created_at: string
+    task_id?: string | null
+    has_trace?: boolean
     reasoning?: string | null
     usage?: UsageInfo | null
     stopped?: boolean
@@ -59,7 +61,7 @@ export async function renameSession(sessionId: string, title: string): Promise<s
 
 export interface TaskItem {
     id: string
-    status: 'running' | 'done' | 'error' | 'interrupted'
+    status: TaskStatus
     query: string
     error: string | null
     created_at: string
@@ -68,6 +70,11 @@ export interface TaskItem {
 
 export async function fetchTasks(sessionId: string): Promise<TaskItem[]> {
     const {data} = await request.get<TaskItem[]>(`/session/${sessionId}/tasks`)
+    return data
+}
+
+export async function fetchTaskTrace(sessionId: string, taskId: string): Promise<TaskTrace> {
+    const {data} = await request.get<TaskTrace>(`/session/${sessionId}/tasks/${taskId}/trace`)
     return data
 }
 

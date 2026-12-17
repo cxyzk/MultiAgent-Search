@@ -1,5 +1,5 @@
 <template>
-  <div class="app-shell" :class="{ 'is-mobile': isMobile }">
+  <div ref="shellEl" class="app-shell" :class="{ 'is-mobile': isMobile }">
 
     <!-- 移动端抽屉遮罩：点一下收起侧边栏 -->
     <div
@@ -67,11 +67,35 @@
       </div>
 
       <div class="account-bar">
-        <button v-if="accountMenu" class="sign-out" @click="$emit('logout')">退出登录</button>
-        <button class="account-btn" :aria-expanded="accountMenu" aria-label="账号菜单" @click="accountMenu = !accountMenu">
-          <b>{{ account.display_name.slice(0, 1) }}</b>
-          <span>{{ account.display_name }}</span>
-          <small>{{ account.role === 'admin' ? '管理员' : '用户' }}</small>
+        <Transition name="account-pop">
+          <div v-if="accountMenu" class="account-popover" role="menu" @click.stop @keydown.escape="accountMenu = false">
+            <button class="account-menu-item" type="button" role="menuitem" @click="onLogout">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20H9"/>
+                <path d="M15.5 8.5 19 12l-3.5 3.5"/>
+                <path d="M19 12H9.5"/>
+              </svg>
+              <span>退出登录</span>
+            </button>
+          </div>
+        </Transition>
+        <button
+            class="account-card"
+            type="button"
+            aria-haspopup="menu"
+            :aria-expanded="accountMenu"
+            @click.stop="toggleAccountMenu"
+            @keydown.escape="accountMenu = false"
+        >
+          <span class="account-avatar" aria-hidden="true">{{ account.display_name.slice(0, 1).toUpperCase() }}</span>
+          <span class="account-meta">
+            <span class="account-name" :title="account.display_name">{{ account.display_name }}</span>
+          </span>
+          <svg class="account-more" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="5" cy="12" r="1.7"/>
+            <circle cx="12" cy="12" r="1.7"/>
+            <circle cx="19" cy="12" r="1.7"/>
+          </svg>
         </button>
       </div>
 
@@ -114,7 +138,7 @@
         >
           <ViewBoxIcon aria-hidden="true"/>
         </button>
-        <div class="session-title">{{ sessions.find((s) => s.id === sessionId)?.title || '新会话' }}</div>
+        <div class="session-title">{{ sessionTitle }}</div>
         <div v-if="sessionId" class="header-meta">
           <span class="status-dot" :class="connected ? 'on' : 'off'"></span>
           <span>{{ connected ? '已连接' : '未连接' }}</span>
@@ -125,9 +149,20 @@
         <main ref="listEl" class="message-list">
           <div ref="innerEl" class="message-inner">
             <div v-if="notice" class="notice">{{ notice }}</div>
-            <ChatBubble v-for="m in visibleMessages" :key="m.id" :msg="m" @preview="onPreview"/>
+            <template v-for="m in visibleMessages" :key="m.id">
+              <ChatBubble :msg="m" @preview="onPreview" @reasoning-toggle="preserveReadingPosition"/>
+              <ExecutionTrace
+                  v-if="m.kind === 'user' && m.taskId && (m.hasTrace || taskTraces.get(m.taskId)?.events.size)"
+                  :events="taskTraces.get(m.taskId)?.events"
+                  :status="taskTraces.get(m.taskId)?.status"
+                  :loading="Boolean(taskTraces.get(m.taskId)?.requests)"
+                  :failed="taskTraces.get(m.taskId)?.failed"
+                  @load="loadTrace(m.taskId)"
+                  @toggle="preserveReadingPosition"
+              />
+            </template>
             <h1 v-if="emptyChat" class="empty-hint">
-              今天有什么安排？
+              {{ emptyHint }}
             </h1>
           </div>
         </main>
@@ -239,17 +274,19 @@
 <script setup lang="ts">
 import type {Account} from '../api/auth'
 defineProps<{account: Account}>()
-defineEmits<{logout: []}>()
+const emit = defineEmits<{logout: []}>()
 import {ref, computed, watch, nextTick, onMounted, onUnmounted} from 'vue'
 import {fetchMessages, fetchSessions, fetchTasks, submitTask, deleteSession, renameSession, stopTask} from '../api/session'
 import type {SessionItem} from '../api/session'
 import Toast from '../components/Toast.vue'
 import {toast} from '../composables/useToast'
 import {useChatStream} from '../composables/useChatStream'
+import {useTaskTrace} from '../composables/useTaskTrace'
 import {hapticTap} from '../utils/haptic'
 import {isAxiosError} from 'axios'
-import type {ChatMessage, Citation, ServerEvent} from '../types/types'
+import type {ChatMessage, Citation, ServerEvent, TaskStatus} from '../types/types'
 import ChatBubble from '../components/ChatBubble.vue'
+import ExecutionTrace from '../components/ExecutionTrace.vue'
 import HtmlPreview from '../components/HtmlPreview.vue'
 import NewChatIcon from '../components/NewChatIcon.vue'
 import KbPanel from '../components/KbPanel.vue'
@@ -318,7 +355,16 @@ const visibleMessages = computed<ChatMessage[]>(() => running.value ? [
 ] : messages.value)
 // ★ 新增：中断提示（用 ref 而不是 push 消息——重连时幂等，不会累积）
 const notice = ref('')
-const emptyChat = computed(() => visibleMessages.value.length === 0 && !notice.value)
+// 已有会话的历史还在加载：此时不能当成空白新会话（否则刷新会闪一下欢迎页）
+const historyLoading = ref(false)
+const emptyChat = computed(() => !historyLoading.value && visibleMessages.value.length === 0 && !notice.value)
+// 空会话欢迎语：每次新建 / 切换会话随机换一句，且不与上一句重复
+const EMPTY_HINTS = ['今天有什么安排？', '今天想聊点什么？', '我们从哪里开始？', '随时可以开始。']
+const emptyHint = ref(EMPTY_HINTS[Math.floor(Math.random() * EMPTY_HINTS.length)])
+function pickEmptyHint(): void {
+  const others = EMPTY_HINTS.filter(hint => hint !== emptyHint.value)
+  emptyHint.value = others[Math.floor(Math.random() * others.length)]
+}
 // ★ 知识库面板开关
 const kbOpen = ref(false)
 const accountMenu = ref(false)
@@ -347,6 +393,7 @@ function writeSessionPath(id: string | null, replace: boolean): void {
 
 // 每个标签页通过自己的 URL 恢复会话。
 const sessionId = ref(readSessionId())
+historyLoading.value = Boolean(sessionId.value)
 writeSessionPath(sessionId.value, true)
 localStorage.removeItem('session_id')
 
@@ -356,6 +403,11 @@ function onHistoryChange(): void {
 
 // ★ 侧边栏的会话列表
 const sessions = ref<SessionItem[]>([])
+// 已有会话在列表还没拉回来 / 历史还没加载时不要显示"新会话"，避免刷新时闪错标题
+const sessionTitle = computed(() => {
+  if (!sessionId.value) return '新会话'
+  return sessions.value.find(s => s.id === sessionId.value)?.title || ''
+})
 
 /** 会话按时间分组：今天 / 昨天 / 7天内 / 30天内 / 更早按年月（2026-09） */
 const sessionGroups = computed(() => {
@@ -368,7 +420,7 @@ const sessionGroups = computed(() => {
   const monthAgo = new Date(dayStart)
   monthAgo.setDate(dayStart.getDate() - 30)
 
-  // 后端给的是 "YYYY-MM-DD HH:mm:ss"，Safari 不认这种写法，补个 T 转 ISO
+  // ISO 时间按浏览器本地日期分组，同时兼容升级前的空格分隔格式。
   const parse = (v: string): Date => new Date(v.includes('T') ? v : v.replace(' ', 'T'))
 
   // Map 保持插入顺序 —— sessions 本身已按 updated_at 倒序，分组不会乱
@@ -407,6 +459,7 @@ let sessionListScrollTimer: number | undefined
 function onSessionListScroll(): void {
   const el = sessionListEl.value
   if (!el) return
+  el.style.setProperty('--session-top-opacity', String(Math.min(1, Math.max(0, el.scrollTop / 32))))
   el.classList.add('scrolling')
   window.clearTimeout(sessionListScrollTimer)
   sessionListScrollTimer = window.setTimeout(() => {
@@ -417,6 +470,18 @@ function onSessionListScroll(): void {
 
 function closeMenu(): void {
   menu.value.visible = false
+  accountMenu.value = false
+}
+
+/** 账号区：点击展开/收起退出登录菜单（与会话右键菜单互斥） */
+function toggleAccountMenu(): void {
+  menu.value.visible = false
+  accountMenu.value = !accountMenu.value
+}
+
+function onLogout(): void {
+  accountMenu.value = false
+  emit('logout')
 }
 
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -430,6 +495,7 @@ const deleteDialog = ref<{ open: boolean; session: SessionItem | null }>({open: 
 async function openMenuAt(anchorEl: HTMLElement, session: SessionItem): Promise<void> {
   const anchor = anchorEl.getBoundingClientRect()
   const MARGIN = 8   // 距屏幕边缘的最小安全距离
+  accountMenu.value = false
 
   // 先按"按钮下方左对齐"渲染，再测量实际宽高校正（菜单宽高随字体/内容变化，不能写死）
   menu.value = {
@@ -577,16 +643,35 @@ import ViewBoxIcon from '../components/ViewBoxIcon.vue'
 
 // 侧边栏折叠状态（读 localStorage，刷新后保持）
 const sidebarCollapsed = ref(localStorage.getItem('sidebar_collapsed') === '1')
-watch(sidebarCollapsed, (v) => localStorage.setItem('sidebar_collapsed', v ? '1' : '0'))
+watch(sidebarCollapsed, (v) => {
+  localStorage.setItem('sidebar_collapsed', v ? '1' : '0')
+  if (v) accountMenu.value = false
+})
 
 // ★ 移动端：侧边栏做成抽屉。isMobile 决定是"抽屉"还是"常驻栏"的交互模型
 const isMobile = ref(false)
 // ★ 抽屉是否打开（仅移动端生效）
 const drawerOpen = ref(false)
 let mql: MediaQueryList | null = null
+const shellEl = ref<HTMLElement | null>(null)
+
+// 部分浏览器只缩小可视视口，并在聚焦输入框时平移视口。
+function syncViewport(): void {
+  const shell = shellEl.value
+  const viewport = window.visualViewport
+  if (!shell || !viewport) return
+  if (!isMobile.value || viewport.scale !== 1) {
+    shell.style.removeProperty('--chat-height')
+    shell.style.removeProperty('--chat-top')
+    return
+  }
+  shell.style.setProperty('--chat-height', viewport.height + 'px')
+  shell.style.setProperty('--chat-top', viewport.offsetTop + 'px')
+}
 
 function syncMobile(e: { matches: boolean }): void {
   isMobile.value = e.matches
+  syncViewport()
   if (!e.matches) drawerOpen.value = false   // 切回桌面端时收起抽屉，避免遮罩残留
 }
 
@@ -602,15 +687,22 @@ watch(sessionId, () => {
 })
 
 
-function push(kind: 'user' | 'error', text: string): void {
-  messages.value.push({id: Date.now() + Math.random(), kind, text})
+function push(kind: 'user' | 'error', text: string, taskId?: string): void {
+  messages.value.push({id: Date.now() + Math.random(), kind, text, taskId})
 }
 
 // 事件 → UI 的映射留在 App（和界面一起改最方便）；连接本身在 useChatStream 里
 const activeTask = ref('')
+const {traces: taskTraces, receive: receiveTrace, load: fetchTrace} = useTaskTrace()
+
+function loadTrace(taskId: string, terminal?: TaskStatus): void {
+  if (sessionId.value) void fetchTrace(sessionId.value, taskId, terminal)
+}
+
 const stopping = ref(false)
 let lastFinishedTask = ''
 let historyVersion = 0
+let restoreRequest = 0   // 只让最新一次 restoreHistory 负责收尾加载态
 function handleEvent(msg: ServerEvent): void {
   if (msg.task_id === lastFinishedTask) return
   if (msg.type === 'started') {
@@ -623,7 +715,7 @@ function handleEvent(msg: ServerEvent): void {
     reasoningText.value = ''
     pendingCitations = []
     notice.value = ''
-    push('user', msg.query)
+    push('user', msg.query, msg.task_id)
     return
   }
   if (activeTask.value && activeTask.value !== msg.task_id) return
@@ -632,8 +724,16 @@ function handleEvent(msg: ServerEvent): void {
     lastFinishedTask = msg.task_id
     activeTask.value = ''
     stopping.value = false
+    const status = msg.type === 'result' ? 'done' : msg.type === 'stopped' ? 'interrupted' : 'error'
+    loadTrace(msg.task_id, status)
   }
   switch (msg.type) {
+    case 'trace':
+      receiveTrace(msg)
+      if (msg.seq > 1 && !taskTraces.get(msg.task_id)?.events.has(msg.seq - 1)) {
+        loadTrace(msg.task_id)
+      }
+      break
     case 'progress':
     case 'tool_result':
       break
@@ -717,6 +817,8 @@ let navigation = 0
 function switchSession(id: string | null, replace = false): void {
   writeSessionPath(id, replace)
   if (id === sessionId.value && id !== null) return
+  pickEmptyHint()
+  restoreRequest++   // 作废上一个会话仍在途的历史请求，避免误清新会话的加载态
   navigation++
   stickToBottom.value = true
   clearStreamUpdate()
@@ -724,9 +826,11 @@ function switchSession(id: string | null, replace = false): void {
   stopping.value = false
   lastFinishedTask = ''
   sessionId.value = id
+  historyLoading.value = Boolean(id)
   // 立刻清掉上一个会话的界面状态。否则在 restoreHistory 返回之前，
   // 旧会话的消息还挂在屏幕上，看起来像"切不过去"。
   messages.value = []
+  taskTraces.clear()
   streamingText.value = ''
   reasoningText.value = ''
   notice.value = ''
@@ -738,50 +842,65 @@ function switchSession(id: string | null, replace = false): void {
 
 async function restoreHistory() {
   const version = ++historyVersion
+  const request = ++restoreRequest
   const target = sessionId.value        // 拍下本次请求对应的会话
   if (!target) return
-  // 历史和任务状态一起查
-  const [data, tasks] = await Promise.all([
-    fetchMessages(target),
-    fetchTasks(target),
-  ])
-  // 期间又切了会话 → 这次结果作废，否则会用旧会话的内容覆盖新会话
-  if (target !== sessionId.value || version !== historyVersion) return
-  messages.value = data.map((m, i) => ({
-    id: i,
-    kind: m.role,
-    text: m.content,
-    reasoning: m.reasoning || undefined,
-    reasoningSeconds: m.usage?.thinking_ms
-        ? Math.max(1, Math.round(m.usage.thinking_ms / 1000))
-        : undefined,
-    usage: m.usage || undefined,
-    stopped: m.stopped,
-  }))
-  // ★ 精确判断：有没有正在跑的任务（替换原来"最后一条是不是 user"的启发式）
-  activeTask.value = tasks.find((t) => t.status === 'running')?.id ?? ''
-  running.value = Boolean(activeTask.value)
-  // ★ 最近一条任务被中断 → 给用户一个解释（重连/切换会话时自动重算）
-  const latest = tasks[0]
-  if (!running.value) {
-    stopping.value = false
-    lastFinishedTask = latest?.id ?? ''
-    clearStreamUpdate()
-    streamingText.value = ''
-    reasoningText.value = ''
-  }
-  notice.value = ''
-  if (latest?.status === 'interrupted') {
-    if (latest.error === '已停止') {
-      if (!data[data.length - 1]?.stopped) notice.value = '已停止'
-    } else {
-      notice.value = '上次的任务已中断，可以重新提问'
+  try {
+    // 历史和任务状态一起查
+    const [data, tasks] = await Promise.all([
+      fetchMessages(target),
+      fetchTasks(target),
+    ])
+    // 期间又切了会话 → 这次结果作废，否则会用旧会话的内容覆盖新会话
+    if (target !== sessionId.value || version !== historyVersion) return
+    messages.value = data.map((m, i) => ({
+      id: i,
+      kind: m.role,
+      text: m.content,
+      taskId: m.task_id ?? undefined,
+      hasTrace: m.has_trace,
+      reasoning: m.reasoning || undefined,
+      reasoningSeconds: m.usage?.thinking_ms
+          ? Math.max(1, Math.round(m.usage.thinking_ms / 1000))
+          : undefined,
+      usage: m.usage || undefined,
+      stopped: m.stopped,
+    }))
+    // ★ 精确判断：有没有正在跑的任务（替换原来"最后一条是不是 user"的启发式）
+    activeTask.value = tasks.find((t) => t.status === 'running')?.id ?? ''
+    running.value = Boolean(activeTask.value)
+    for (const task of tasks) {
+      if (task.status === 'running') loadTrace(task.id)
+      else if (taskTraces.has(task.id)) loadTrace(task.id, task.status)
+    }
+    // ★ 最近一条任务被中断 → 给用户一个解释（重连/切换会话时自动重算）
+    const latest = tasks[0]
+    if (!running.value) {
+      stopping.value = false
+      lastFinishedTask = latest?.id ?? ''
+      clearStreamUpdate()
+      streamingText.value = ''
+      reasoningText.value = ''
+    }
+    notice.value = ''
+    if (latest?.status === 'interrupted') {
+      if (latest.error === '已停止') {
+        if (!data[data.length - 1]?.stopped) notice.value = '已停止'
+      } else {
+        notice.value = '上次的任务已中断，可以重新提问'
+      }
+    }
+    // messages 被整体替换、高度已变，重新贴底
+    stickToBottom.value = true
+    await nextTick()
+    scrollToBottom()
+  } finally {
+    // 即使请求失败 / 被新的事件作废，也要退出加载态，否则页面会一直空白；
+    // 但切走会话或已有更新的恢复请求时，由它们自己收尾
+    if (request === restoreRequest && target === sessionId.value) {
+      historyLoading.value = false
     }
   }
-  // messages 被整体替换、高度已变，重新贴底
-  stickToBottom.value = true
-  await nextTick()
-  scrollToBottom()
 }
 
 // 前端点击发送
@@ -807,7 +926,7 @@ async function handleSend(): Promise<void> {
       sessionId.value = task.session_id
       writeSessionPath(task.session_id, true)
       activeTask.value = task.task_id
-      push('user', query)
+      push('user', query, task.task_id)
       connect(task.session_id, task.task_id)
     }
   } catch (e) {
@@ -864,6 +983,16 @@ function updateStick(): void {
   stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
 }
 
+// 展开或收起思考后，在 ResizeObserver 自动贴底前按新高度重新判断。
+async function preserveReadingPosition(): Promise<void> {
+  const list = listEl.value
+  if (!list) return
+  const top = list.scrollTop
+  await nextTick()
+  list.scrollTop = top
+  stickToBottom.value = list.scrollHeight - list.clientHeight - list.scrollTop <= 1
+}
+
 function scrollToBottom(): void {
   stickToBottom.value = true
   const el = listEl.value
@@ -891,6 +1020,8 @@ onMounted(() => {
   mql = window.matchMedia('(max-width: 768px)')
   syncMobile(mql)
   mql.addEventListener('change', syncMobile)
+  window.visualViewport?.addEventListener('resize', syncViewport)
+  window.visualViewport?.addEventListener('scroll', syncViewport)
 
   window.addEventListener('popstate', onHistoryChange)
   void loadSessions().then(() => {
@@ -908,6 +1039,8 @@ onUnmounted(() => {
   ro = null
   listEl.value?.removeEventListener('scroll', updateStick)
   mql?.removeEventListener('change', syncMobile)
+  window.visualViewport?.removeEventListener('resize', syncViewport)
+  window.visualViewport?.removeEventListener('scroll', syncViewport)
   mql = null
   document.removeEventListener('click', closeMenu)   // ★ 不移除会泄漏，还会响应已卸载的组件
   window.clearTimeout(sessionListScrollTimer)        // 滚动条自动隐藏的计时器
@@ -922,35 +1055,147 @@ onUnmounted(() => {
 
 .account-bar {
   position: relative;
-  padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--border);
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
 }
-.account-btn, .sign-out {
+.account-popover {
+  position: absolute;
+  left: 3px;
+  bottom: calc(100% - 3px);
+  z-index: 20;
+  width: min(190px, calc(100% - 24px));
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  box-shadow: 0 8px 28px var(--shadow-color-2), 0 2px 8px var(--shadow-color-1);
+  transform-origin: left bottom;
+}
+.account-menu-item {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 8px 2px;
-  background: transparent;
-  border: 0;
+  padding: 9px 10px;
+  border: none;
   border-radius: 10px;
+  background: transparent;
+  color: var(--text-1);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
   cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.account-menu-item svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+}
+@media (hover: hover) {
+  .account-menu-item:hover {
+    background: var(--bg-hover);
+  }
+}
+.account-menu-item:active {
+  background: var(--bg-active);
+}
+.account-menu-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.account-pop-enter-active,
+.account-pop-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.account-pop-enter-from,
+.account-pop-leave-to {
+  opacity: 0;
+  transform: translateY(4px) scale(0.98);
+}
+.account-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* 与 .sidebar-inner 同一思路：宽度锁死，外层侧边栏收缩只做裁剪，
+     内容不参与重排，折叠/展开就不会抖动；宽度与上方 session-item 对齐 */
+  flex: none;
+  width: calc(var(--sb-w) - 32px);
+  min-width: 0;
+  padding: 5px 8px 5px 10px;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  appearance: none;
+  cursor: pointer;
+  transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1),
+              background-color 0.15s ease;
+}
+/* 仅悬浮时显示背景；菜单展开后不保留底色 */
+@media (hover: hover) {
+  .account-card:hover {
+    background: var(--bg-hover-strong);
+  }
+}
+.account-card:active {
+  background: var(--bg-active);
+}
+.account-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.account-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--accent-wash);
+  color: var(--accent-brand);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+}
+.account-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+  transition: opacity 0.12s ease;
+}
+.account-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.35;
   color: var(--text-1);
 }
-.account-btn:hover { background: var(--bg-hover-strong) }
-.account-btn b {
+.account-more {
   flex: none;
-  width: 30px;
-  line-height: 30px;
-  color: var(--accent-brand);
-  background: var(--accent-wash);
-  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  color: var(--text-2);
+  transition: opacity 0.12s ease;
 }
-.account-btn span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.account-btn small { margin-left: auto; color: var(--text-2); flex: none }
-.sign-out { justify-content: center; color: var(--danger-text); background: var(--bg-raised) }
 @media(min-width:769px) {
-  .sidebar.collapsed .account-btn :is(span,small) { display:none }
+  /* 折叠态：文字和三点按钮淡出（仍占位，不改变行高）；头像平移到 48px 窄条正中 */
+  .sidebar.collapsed .account-card {
+    transform: translateX(-15px);
+    pointer-events: none;
+  }
+  .sidebar.collapsed .account-meta,
+  .sidebar.collapsed .account-more {
+    opacity: 0;
+  }
+  .sidebar.collapsed .account-popover {
+    display: none;
+  }
 }
 .app-shell {
   display: flex;
@@ -962,8 +1207,6 @@ onUnmounted(() => {
   margin: 0 auto;
   padding: 0 4px;
   overflow: hidden;
-  /* iOS 键盘弹起时 visualViewport 会缩小，用 svh 下限兜底避免整块被推到屏幕外 */
-  min-height: -webkit-fill-available;
 }
 
 .app-header {
@@ -1071,6 +1314,8 @@ onUnmounted(() => {
 /* 内层锁死 261px：外层怎么缩，子元素的计算宽度都不变
    → 标题的 text-overflow 省略号位置全程固定，不会逐帧跳动 */
 .sidebar-inner {
+  position: relative;
+  --session-fade: 56px;
   width: var(--sb-w);
   /* ★ 整个侧边栏的左右填充：标题、按钮、会话列表共用这一层缩进，
      滚动条会落在右侧填充区的内边缘 */
@@ -1183,6 +1428,40 @@ onUnmounted(() => {
   scrollbar-color: var(--scroll-thumb) transparent;
 }
 
+/* 用侧栏底色渐隐，保留字形。日期标签在渐变层之上。 */
+.session-scroll::before,
+.sidebar-inner::after {
+  content: "";
+  display: block;
+  height: var(--session-fade);
+  pointer-events: none;
+  background: var(--bg-sunken);
+  --fade-mask: linear-gradient(var(--fade-direction), #000, rgba(0, 0, 0, .82) 30%, transparent);
+  -webkit-mask-image: var(--fade-mask);
+  mask-image: var(--fade-mask);
+  z-index: 1;
+}
+
+.session-scroll::before {
+  --fade-direction: to bottom;
+  position: sticky;
+  top: 22px;
+  margin: 0 8px calc(-1 * var(--session-fade)) 0;
+  opacity: var(--session-top-opacity, 0);
+}
+
+.sidebar-inner::after {
+  --fade-direction: to top;
+  position: absolute;
+  inset-inline: 12px 8px;
+  bottom: 0;
+}
+
+/* 滚到底时给最后一条留出清晰的阅读空间。 */
+.session-group:last-child {
+  padding-bottom: calc(var(--session-fade) - 9px);
+}
+
 /* 分组间隔：对齐参考稿的 Margin 16px + Padding 4px。
    之前只给了 6px，组与组之间太挤，"昨天""7天内"贴得紧 */
 .session-group + .session-group {
@@ -1195,7 +1474,7 @@ onUnmounted(() => {
 .session-group-label {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
   /* 对齐参考稿：12px 字 / 18px 行高 / 上下 2px padding = 22px 高 */
   padding: 2px 10px;
   font-size: 12px;
@@ -1390,6 +1669,7 @@ onUnmounted(() => {
 
 /* 内容列：800px 居中（margin auto，不依赖 calc，折叠动画/缩放时都稳） */
 .message-inner {
+  --assistant-content-inset: 8px;
   width: 100%;
   max-width: 800px;
   margin: 0 auto;
@@ -1444,7 +1724,7 @@ onUnmounted(() => {
   padding: 0;
   border-radius: 50%;
   border: 1px solid var(--border-strong);
-  background: var(--bg-hover);
+  background: var(--bg);
   color: var(--text-1);
   box-shadow: 0 4px 16px var(--shadow-color-2);
   cursor: pointer;
@@ -1735,6 +2015,18 @@ onUnmounted(() => {
     width: 82vw;
   }
 
+  /* 抽屉宽度不是固定 261px，账号卡片随抽屉自适应铺满 */
+  .account-card {
+    width: 100%;
+    transform: none;
+  }
+
+  /* 移动端没有 hover：账号区不显示悬停/按压底色 */
+  .account-card:hover,
+  .account-card:active {
+    background: transparent;
+  }
+
   /* 收起按钮固定在抽屉右上角 */
   .sidebar .collapse-btn {
     top: 12px;
@@ -1758,9 +2050,14 @@ onUnmounted(() => {
     margin-right: 12px;
   }
 
-  /* ---- 移动端三段式固定布局：header 顶部、消息区滚动、输入框底部 ----
-     不用 sticky/fixed 定位（会和 iOS 键盘打架），而是让 flex 容器吃满高度，
-     中间的消息区独占剩余空间并自己滚动——这样 header 和输入框天然不动。 */
+  .app-shell {
+    position: fixed;
+    inset-inline: 0;
+    top: var(--chat-top, 0px);
+    height: var(--chat-height, 100dvh);
+  }
+
+  /* 页头和输入框占据上下两端，仅消息区随键盘伸缩。 */
   .app-body {
     height: 100%;
     min-height: 0;

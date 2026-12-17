@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 
 class SearchRequest(BaseModel):
@@ -21,7 +21,7 @@ class DocumentItem(BaseModel):
     id: str
     title: str
     source: str | None
-    created_at: str
+    created_at: AwareDatetime
     chunk_count: int
 
 
@@ -34,7 +34,7 @@ class DocumentDetail(BaseModel):
     id: str
     title: str
     source: str | None
-    created_at: str
+    created_at: AwareDatetime
     chunks: list[DocumentChunk]
 
 

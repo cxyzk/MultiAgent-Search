@@ -8,7 +8,8 @@
 
 - **多智能体调度**：主智能体分析请求，决定调度哪个子智能体（可并发多个），汇总结果作答
   - `search_agent`：联网搜索（Tavily API，时事查询走新闻索引并按天数过滤）
-  - `weather_agent`：天气查询（Open-Meteo API，无需 key）
+  - `weather_agent`：天气查询（Open-Meteo API，无需 key；支持当前实况、昨天/今天/明天/指定日期、多日预报与历史，国内外城市均可）
+- **网页读取**：开启智能搜索后，主 Agent 可直接用 `fetch_url` 读取链接，搜索子图也可用它核对选中来源的正文。
 - **知识库 RAG**：上传 `.md` / `.txt` / `.pdf` / `.html` 或粘贴文本，切块入库后检索，命中片段带引用回显
   - **结构感知切分**：按 Markdown 标题分层（`heading_path` 进每块前缀）、**代码围栏整体成块**、保留缩进与空行——切分是地基，切坏了精排也救不回来
   - **三种检索模式**（`RETRIEVER` 环境变量）：`bm25` 关键词 / `embedding` 语义 / `hybrid`（RRF 融合两路召回）
@@ -26,7 +27,8 @@
 - **自动化测试**：`pytest` 覆盖关键路径（会话 CRUD / 重命名持久化 / 任务状态流转 / 知识库上传检索 / SSE 生成器与队列），GitHub Actions 跑 CI——**测试防回归、评测量质量**，两者分工不同
 - **可观测性**：每次 LLM 调用落 `llm_calls` 表（prompt / completion / **缓存命中** / 耗时 / agent 名），按 task 汇总后随 `result` 事件推给前端——回答下方显示"2 次调用 · 1.2k tokens · LLM 2.0s"
 - **实时过程可视化**：调度决策、工具执行、最终回答通过 SSE 逐条推送（token 级流式），前端日志式呈现、断线自动重连
-- **统一执行图**：主智能体、搜索和天气复用同一个 LangGraph `StateGraph`。每次调用使用独立状态，子智能体通过各自的提示词、工具列表和工具映射配置
+- **联网搜索子图**：主智能体和天气复用通用图。搜索子图规划查询、调用 Tavily、评估证据，信息不足时最多换词补搜一次。结果包含 `status`、`summary`、`sources`、`queries` 和 `limitations`，状态为 complete、partial、empty 或 error。
+- **执行轨迹**：搜索、天气和知识库步骤实时显示在对应提问下。结构化事件按任务写入 `task_trace_events`，刷新后可在聊天页展开查看。
 - **聊天式前端**：Vue3 + TypeScript，Markdown 渲染 + 代码语法高亮
 
 ## 架构
@@ -76,7 +78,7 @@ graph TB
 
 ## 单次提问的执行限制
 
-主 Agent、搜索 Agent、天气 Agent 和查询改写共用一次提问的调用预算。每个 Agent 保留最多 8 轮工具调用的局部上限。调用额度接近用完时，主 Agent 使用剩余的模型调用生成最终回答。配置见 `backend/.env.example`。
+主 Agent、搜索 Agent、天气 Agent 和查询改写共用一次提问的调用预算。主图和天气图最多执行 8 轮工具调用，每次搜索子图最多请求 Tavily 两次，并为主 Agent 预留最终回答额度。配置见 `backend/.env.example`。
 
 | 配置 | 默认值 | 约束 |
 |---|---|---|
@@ -85,7 +87,17 @@ graph TB
 | `AGENT_TOOL_TIMEOUT` | 25 秒 | 单次普通工具执行 |
 | `AGENT_MAX_MODEL_CALLS` | 16 | 主 Agent、子 Agent 和查询改写的模型调用次数 |
 | `AGENT_MAX_TOOL_CALLS` | 24 | 普通工具和子 Agent 调用次数 |
+| `AGENT_CONTEXT_TOKENS` | 32000 | 组装主 Agent 首次请求时的上下文预算 |
+| `AGENT_HISTORY_TOKENS` | 8000 | 会话摘要和最近问答合计的预算上限 |
+| `AGENT_SUMMARY_TOKENS` | 1500 | 会话摘要上限，最多占本次历史预算的三分之一 |
+| `AGENT_SUMMARY_TIMEOUT` | 12 秒 | 本轮增量整理历史的总时限 |
+| `AGENT_TOOL_RESERVE_TOKENS` | 12000 | 为本轮工具返回内容预留的空间 |
+| `AGENT_ANSWER_RESERVE_TOKENS` | 4000 | 为生成回答预留的空间 |
 | `AGENT_MODEL_CONCURRENCY` / `AGENT_TOOL_CONCURRENCY` | 各 3 | 单次提问的模型调用槽位和普通工具执行槽位 |
+
+主 Agent 从最近完成的问答开始回填历史，跳过失败和中断的任务。系统提示词、工具定义和当前问题占用的空间越多，留给历史的预算越少。最近一轮单独超限时，按需节选首尾并标明省略，原文保留在聊天记录中。预算按每 3 个 UTF-8 字节约 1 个 Token 估算，实际用量以模型返回的统计为准。工具和回答的预留量只参与历史窗口计算。
+
+追问时若有完整问答移出窗口，主 Agent 会先整理会话记忆。摘要按会话保存在 `session_memories`，包括目标、约束、决定、待解决问题和背景。每次只合并上一版摘要与新移出的问答，删除会话时一并删除。摘要模型调用计入本轮用量，超时或格式校验失败时沿用此前的摘要与最近问答，后续追问再尝试更新。
 
 子 Agent 的入口由任务期限约束。它内部的模型和普通工具调用分别使用对应槽位。同批工具结果按调用声明顺序写入消息。工具超时会作为工具结果交给 Agent，任务超时会写入任务状态并推送 SSE 错误。
 
@@ -93,7 +105,24 @@ graph TB
 
 表结构由 `backend/migrations` 管理。修改 ORM 后，在 backend 目录执行 `python -m alembic revision --autogenerate -m "change"`，审查生成的脚本，再执行 `python -m alembic upgrade head`。几个核心决策：
 
-空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `da458cc637f0`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
+空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `57b4f9060e21`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
+
+升级到 `31cad6fe4580` 时，旧聊天和知识库时间默认按 PostgreSQL 会话的 `TimeZone` 转换。如果旧应用使用了不同的本地时区，请显式指定，例如 `python -m alembic -x legacy_timestamp_timezone=Asia/Shanghai upgrade head`。旧登录会话的过期时间固定按 UTC 转换。
+
+### 执行轨迹查询
+
+`task_trace_steps` 视图按 `(task_id, step_id)` 合并事件，每一步展示最后一条事件的状态。中断时可能只写入了开始事件，判断任务是否仍在运行需同时看 `tasks.status`。
+
+```sql
+SELECT step_id, parent_step_id, step, start_seq, latest_seq, status, duration_ms
+FROM task_trace_steps
+WHERE task_id = '替换为任务ID'
+ORDER BY start_seq;
+```
+
+### 历史来源追问
+
+主 Agent 可用 `recall_evidence` 查询当前用户、当前会话中已完成任务的搜索和网页证据。按编号查询时，使用最近一轮取得网页证据的回答，优先采用参考来源列表的顺序。新回答将 URL 顺序写入 `messages.reference_urls`，旧回答按需解析 Markdown。按主题查询时，工具匹配已保存的标题、URL 和正文片段，默认返回 3 条。关闭智能搜索后仍可查阅这些历史资料。
 
 - **存全量、喂精简**：存储侧保留完整事件流——`user` 提问、`assistant` 中间轮（带 `tool_calls`）、`tool` 结果、最终回答，逐条增量落库；回填 LLM 只取**文本轮**（`role IN (user, assistant)`、`tool_calls IS NULL`、`content != ''`）。调试时可完整回放，上下文里没有工具噪音
 - **事件流模型**：一条消息一行（不是一问一答一行），`tool_call_id` 负责配对"调用声明 ↔ 调用结果"；一次询问落库行数 = 1 (user) + R (assistant 行) + T (tool 行)
@@ -117,7 +146,7 @@ graph TB
 
 1. **信息损耗**：子 agent 拿到 5 条 chunk 要先读一遍、再总结一遍，主 agent 再总结一遍——三次总结，而 RAG 要的恰恰是**原文照搬**
 2. **工具执行和进度**：普通工具共用单次提问的并发槽位，默认 3 个。通过子 Agent 执行时，主 Agent 会等待子 Agent 完成，子 Agent 的内部进度仍由自己的回调处理（见第 3 点）
-3. **进度不可见**：子 agent 不透传 `on_progress`，内部轮次前端看不到；做成工具则 `kb_search` 直接出现在 SSE `progress` 里
+3. **执行路径更短**：`kb_search` 直接由主图调用，聊天页可展示这一步的状态和命中数
 
 **升级路径是无痛的**：工具名和 schema 都不变，只把 `tool_map["kb_search"]` 从函数换成 `run_kb_agent`，主 prompt 和前端零改动。何时才该升级：需要 query 改写 / 多跳检索、rerank + 多路召回融合、或要塞几十个片段只回传结论。
 
@@ -380,7 +409,7 @@ frontend/
 docs/
   api-contract.md 前后端接口契约（唯一依据）
   problem.md      踩坑记录
-  init.sql        PostgreSQL 空库初始化脚本，含八张业务表、管理员初始记录和 Alembic 版本表
+  init.sql        PostgreSQL 空库初始化脚本，含业务表、管理员初始记录和 Alembic 版本表
 ```
 
 ## Roadmap

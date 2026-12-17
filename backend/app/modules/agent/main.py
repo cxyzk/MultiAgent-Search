@@ -2,12 +2,15 @@ from datetime import datetime
 
 from app.core.config import settings
 from app.core.tool_schema import tool_schema
+from app.modules.memory.context_builder import HistoryLoader, fit_history, history_budget
+from app.modules.memory.evidence import RECALL_EVIDENCE_SCHEMA, recall_evidence
 from app.modules.skill.loader import skill_registry
 from app.modules.skill.tool import LOAD_SKILL_TOOL_SCHEMA, load_skill
 from .graph import run_agent_graph
 from .prompts import MAIN_AGENT_PROMPT_TEMPLATE, render
 from .subagents.search import run_search_agent
 from .subagents.weather import run_weather_agent
+from .tools.fetch_url import FETCH_URL_TOOL_SCHEMA, fetch_url
 from .tools.kb_search import KB_SEARCH_TOOL_SCHEMA, kb_search
 from .tools.schemas import SearchAgentArgs, WeatherAgentArgs
 
@@ -19,7 +22,7 @@ SEARCH_AGENT_SCHEMA = tool_schema(
 
 WEATHER_AGENT_SCHEMA = tool_schema(
     "weather_agent",
-    "天气查询子智能体。用户询问某城市天气时调用。",
+    "天气查询子智能体。用户询问任意城市的当前实况、某天（昨天/明天/指定日期）或多日天气时调用，支持国内外城市。",
     WeatherAgentArgs,
 )
 
@@ -27,7 +30,8 @@ WEATHER_AGENT_SCHEMA = tool_schema(
 async def run_main_agent(query: str, on_progress=None, history: list[dict] | None = None,
                          on_token=None, on_message=None, deep_think: bool = False,
                          on_reasoning=None, allow_search: bool = True,
-                         kb_titles: list[str] | None = None) -> str:
+                         kb_titles: list[str] | None = None,
+                         history_loader: HistoryLoader | None = None) -> str:
     now = datetime.now()
     today = f"{now:%Y-%m-%d} " + "周" + "一二三四五六日"[now.weekday()]
 
@@ -36,6 +40,9 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
 
     tools = [KB_SEARCH_TOOL_SCHEMA, WEATHER_AGENT_SCHEMA]
     tool_map = {"kb_search": kb_search, "weather_agent": run_weather_agent}
+    if history_loader:
+        tools.append(RECALL_EVIDENCE_SCHEMA)
+        tool_map["recall_evidence"] = recall_evidence
 
     # Skills：只有 name + 用途进 prompt（几十 token），正文靠 load_skill 按需拉取
     skill_catalog = ""
@@ -53,16 +60,17 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
     )
 
     if allow_search:
-        tools.append(SEARCH_AGENT_SCHEMA)
-        tool_map["search_agent"] = run_search_agent
+        tools.extend([SEARCH_AGENT_SCHEMA, FETCH_URL_TOOL_SCHEMA])
+        tool_map.update(search_agent=run_search_agent, fetch_url=fetch_url)
     else:
         # 关掉「智能搜索」= 真正禁止联网：工具直接不给，避免模型自己决定去搜
         system_prompt += (
-            "\n\n【系统限制】用户已关闭联网搜索：search_agent 工具不可用。"
+            "\n\n【系统限制】用户已关闭联网搜索：search_agent 和 fetch_url 工具不可用。"
             "不要尝试联网、也不要承诺稍后重试；基于已有知识回答，"
             "对可能过时的信息如实说明。"
         )
 
+    budget = history_budget(system_prompt, tools, query)
     return await run_agent_graph(
         system_prompt=system_prompt,
         tools=tools,
@@ -70,7 +78,9 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
         query=query,
         on_progress=on_progress,
         agent_name="main_agent",
-        history=history,
+        history=fit_history(history, budget) if history else history,
+        history_loader=history_loader,
+        history_tokens=budget,
         on_token=on_token,
         on_message=on_message,
         deep_think=deep_think,

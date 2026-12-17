@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     agent_max_tool_calls: PositiveInt = 24
     agent_model_concurrency: PositiveInt = 3
     agent_tool_concurrency: PositiveInt = 3
+    agent_context_tokens: PositiveInt = 32000
+    agent_history_tokens: PositiveInt = 8000
+    agent_summary_tokens: PositiveInt = 1500
+    agent_summary_timeout: PositiveFloat = 12
+    agent_tool_reserve_tokens: PositiveInt = 12000
+    agent_answer_reserve_tokens: PositiveInt = 4000
 
     embedding_base_url: str = ""
     embedding_api_key: str = ""

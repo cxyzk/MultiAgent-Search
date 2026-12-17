@@ -13,6 +13,8 @@ from app.core.agent_budget import AgentBudget, ModelBudgetExceeded, current_budg
 from app.core.config import settings
 from app.core.llm import get_llm_client
 from app.core.usage import record_llm_call
+from app.modules.memory.context_builder import HistoryLoader
+from .trace import trace_step
 
 logger = logging.getLogger(__name__)
 
@@ -28,29 +30,53 @@ MessageCallback = Callable[[dict], Awaitable[None]]
 async def execute_tool(tool_call, ctx: "AgentContext") -> str:
     """执行工具并返回可被模型读取的结果。"""
     func_name = tool_call.function.name
-    if not ctx.budget.take_tool_call():
-        return json.dumps({"error": "工具调用预算已用完"}, ensure_ascii=False)
     func = ctx.tool_map.get(func_name)
-    if func is None:
-        return json.dumps({"error": f"未知工具：{func_name}"}, ensure_ascii=False)
-    try:
-        args = json.loads(tool_call.function.arguments)
-        if func_name in ctx.delegating_tools:
-            result = await func(**args)
-        else:
-            async with ctx.budget.tool_slots:
-                async with asyncio.timeout(settings.agent_tool_timeout):
-                    result = await func(**args)
-        return json.dumps(result, ensure_ascii=False)
-    except TimeoutError:
-        logger.warning("工具 %s 执行超时", func_name)
-        error = f"工具 {func_name} 执行超时"
-    except (ModelBudgetExceeded, ModelCallTimeout) as exc:
-        error = str(exc)
-    except Exception:
-        logger.warning("工具 %s 执行失败", func_name, exc_info=True)
-        error = f"工具 {func_name} 执行失败"
-    return json.dumps({"error": error}, ensure_ascii=False)
+    async with trace_step(ctx.agent_name, func_name if func else "unknown_tool") as step:
+        try:
+            if not ctx.budget.take_tool_call():
+                step.status = "error"
+                return json.dumps({"error": "工具调用预算已用完"}, ensure_ascii=False)
+            if func is None:
+                step.status = "error"
+                return json.dumps({"error": f"未知工具：{func_name}"}, ensure_ascii=False)
+            args = json.loads(tool_call.function.arguments)
+            if func_name in ctx.delegating_tools:
+                async def child_progress(payload: dict) -> None:
+                    await ctx.on_progress({key: value for key, value in payload.items() if key != "args"})
+
+                result = await func(**args, on_progress=child_progress) if ctx.on_progress else await func(**args)
+            else:
+                async with ctx.budget.tool_slots:
+                    async with asyncio.timeout(settings.agent_tool_timeout):
+                        result = await func(**args)
+            if isinstance(result, dict):
+                if result.get("error") or result.get("status") == "error":
+                    step.status = "error"
+                elif result.get("status") == "partial":
+                    step.status = "partial"
+                elif result.get("status") == "empty":
+                    step.status = "empty"
+                items = result.get("results") if func_name == "kb_search" else result.get("sources")
+                if isinstance(items, list):
+                    step.count = len(items)
+                    if not items and step.status == "done":
+                        step.status = "empty"
+            return json.dumps(result, ensure_ascii=False)
+        except TimeoutError:
+            step.status = "timeout"
+            logger.warning("工具 %s 执行超时", func_name)
+            error = f"工具 {func_name} 执行超时"
+        except ModelCallTimeout as exc:
+            step.status = "timeout"
+            error = str(exc)
+        except ModelBudgetExceeded as exc:
+            step.status = "error"
+            error = str(exc)
+        except Exception:
+            step.status = "error"
+            logger.warning("工具 %s 执行失败", func_name, exc_info=True)
+            error = f"工具 {func_name} 执行失败"
+        return json.dumps({"error": error}, ensure_ascii=False)
 
 
 async def _call_model(messages, tools, on_token, agent_name: str = "agent",
@@ -267,16 +293,19 @@ async def run_agent_graph(
     on_reasoning: TokenCallback | None = None,
     *,
     delegating_tools: frozenset[str] = frozenset(),
+    history_loader: HistoryLoader | None = None,
+    history_tokens: int = 0,
 ) -> str:
     parent_budget = current_budget.get()
     budget = parent_budget or AgentBudget()
 
     async def invoke():
+        previous = await history_loader(history_tokens, budget) if history_loader else history
         return await agent_graph.ainvoke(
             {
                 "messages": [
                     {"role": "system", "content": system_prompt},
-                    *(history or []),
+                    *(previous or []),
                     {"role": "user", "content": query},
                 ],
                 "tool_calls": [],

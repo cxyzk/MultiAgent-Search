@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from app.core.schemas import OkResponse
 
@@ -31,7 +31,7 @@ class RenameResponse(OkResponse):
 class SessionItem(BaseModel):
     id: str
     title: str
-    updated_at: str
+    updated_at: AwareDatetime
 
 
 class TaskUsage(BaseModel):
@@ -48,13 +48,33 @@ class TaskUsage(BaseModel):
 class SessionMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str
-    created_at: str
+    created_at: AwareDatetime
+    task_id: str | None = None
+    has_trace: bool = False
     reasoning: str | None = None
     usage: TaskUsage | None = None
     stopped: bool = False
 
 
 TaskStatus = Literal["running", "done", "error", "interrupted"]
+
+
+class TraceEvent(BaseModel):
+    type: Literal["trace"] = "trace"
+    task_id: str
+    seq: int
+    step_id: str
+    parent_step_id: str | None
+    agent: str
+    step: str
+    status: Literal["running", "done", "partial", "empty", "error", "timeout", "interrupted"]
+    duration_ms: int | None = None
+    count: int | None = None
+
+
+class TaskTrace(BaseModel):
+    status: TaskStatus
+    events: list[TraceEvent]
 
 
 class StopTaskResponse(BaseModel):
@@ -67,5 +87,5 @@ class TaskItem(BaseModel):
     status: TaskStatus
     query: str
     error: str | None
-    created_at: str
-    finished_at: str | None
+    created_at: AwareDatetime
+    finished_at: AwareDatetime | None

@@ -28,7 +28,7 @@ slots = asyncio.Semaphore(2)
 
 
 def now():
-    return datetime.now(UTC).replace(tzinfo=None)
+    return datetime.now(UTC)
 
 
 def digest(token: str):

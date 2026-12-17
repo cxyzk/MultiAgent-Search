@@ -55,7 +55,7 @@
 </template>
 
 <script setup lang="ts">
-import {ref, onMounted, onBeforeUnmount} from 'vue'
+import {ref, watch, onMounted, onBeforeUnmount} from 'vue'
 
 const props = defineProps<{ open: boolean; code: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -79,9 +79,12 @@ function maxWidth(): number {
 
 /** 窗口变窄时别让抽屉宽过屏幕（分屏 / 小窗 / 手机横屏） */
 function clampWidth(): void {
-  const max = maxWidth()
-  if (width.value > max) width.value = max
+  if (props.open) width.value = Math.min(width.value, maxWidth())
 }
+
+watch(() => props.open, open => {
+  if (open) width.value = Math.min(DEFAULT_W, maxWidth())
+})
 
 function onResizeStart(event: PointerEvent): void {
   event.preventDefault()
@@ -157,11 +160,6 @@ onBeforeUnmount(() => {
   border-left: 1px solid var(--border);
   /* 并排两栏，阴影比覆盖式时代轻：只要一点层次，不要"浮起来"的错觉 */
   box-shadow: -6px 0 24px var(--shadow-color-1);
-  /* ★ 宽度过渡：关掉预览时面板从当前宽度收到 0，
-     .app-body（flex:1）会逐帧重算 → 聊天区平滑展开，不再"啪"地弹回。
-     打开时反过来，聊天区平滑收缩让位 */
-  transition: width 0.26s cubic-bezier(0.4, 0, 0.2, 1),
-              opacity 0.18s ease;
 }
 
 .pv-resizer {
@@ -249,29 +247,46 @@ onBeforeUnmount(() => {
      iframe 内容高时会把容器撑破，而不是出自己的滚动条 */
   flex: 1;
   min-height: 0;
-  /* ★ min-width：宽度过渡收缩到 360 以下时就撑住不再缩，
-     让面板"把内容推出视野"而不是把 iframe 压成窄条疯狂重排。
-     溢出部分由过渡期间的 overflow:hidden 裁掉 */
-  min-width: 360px;
+  min-width: 0;
   display: block;
   width: 100%;
   border: none;
   background: #fff;
 }
 
-/* 进场/退场：宽度从 0 展开 / 收到 0，配合 .pv-drawer 上的 width transition，
-   让聊天区的伸缩是逐帧的而不是瞬间跳变。
-   ★ overflow 只在过渡期间开：常驻的话会把左边缘的拖拽手柄（left:-5px）裁掉，
-     平时拖不动 */
+/* 右侧负边距逐渐释放分栏空间，聊天区跟随分隔线，iframe 始终按目标宽度排版。 */
 .pv-fade-enter-active,
 .pv-fade-leave-active {
-  overflow: hidden;
+  transition: margin-right 240ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.pv-fade-leave-active {
+  pointer-events: none;
 }
 
 .pv-fade-enter-from,
 .pv-fade-leave-to {
-  width: 0;
-  opacity: 0;
+  margin-right: calc(-1 * var(--pv-w));
+}
+
+@media (max-width: 768px) {
+  .pv-fade-enter-active,
+  .pv-fade-leave-active {
+    transition: transform 220ms ease-out;
+  }
+
+  .pv-fade-enter-from,
+  .pv-fade-leave-to {
+    margin-right: 0;
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pv-fade-enter-active,
+  .pv-fade-leave-active {
+    transition: none;
+  }
 }
 
 /* 手机：没有并排空间，改回全屏覆盖整屏 */

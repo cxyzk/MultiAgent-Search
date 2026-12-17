@@ -64,7 +64,7 @@
                   <div class="doc-title">{{ d.title }}</div>
                   <div class="doc-meta">
                     <span class="doc-type">{{ typeLabel(d.source) }}</span>
-                    {{ d.chunk_count }} 块 · {{ d.created_at.slice(0, 19) }}
+                    {{ d.chunk_count }} 块 · {{ formatCreatedAt(d.created_at) }}
                   </div>
                 </div>
                 <label class="share-option" title="允许普通用户在聊天中检索该文档">
@@ -116,6 +116,16 @@ import { toast } from '../composables/useToast'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
+
+const createdAtFormat = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+
+function formatCreatedAt(value: string): string {
+  const date = new Date(value.replace(' ', 'T'))
+  return Number.isNaN(date.getTime()) ? value : createdAtFormat.format(date)
+}
 
 const tab = ref<'file' | 'text'>('file')
 const docs = ref<KbDocumentItem[]>([])
