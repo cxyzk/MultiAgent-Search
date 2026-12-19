@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("app").setLevel(logging.INFO)
     # 启动善后：上次进程退出时还在 running 的任务，标记为 interrupted
     async with SessionLocal() as db:
         await db.execute(

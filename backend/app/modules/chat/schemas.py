@@ -35,6 +35,7 @@ class SessionItem(BaseModel):
 
 
 class TaskUsage(BaseModel):
+    memories: list[dict] | None = None
     calls: int
     prompt_tokens: int
     completion_tokens: int
@@ -63,6 +64,7 @@ class TraceEvent(BaseModel):
     type: Literal["trace"] = "trace"
     task_id: str
     seq: int
+    reasoning_offset: int | None = None
     step_id: str
     parent_step_id: str | None
     agent: str

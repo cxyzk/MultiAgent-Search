@@ -105,7 +105,7 @@ graph TB
 
 表结构由 `backend/migrations` 管理。修改 ORM 后，在 backend 目录执行 `python -m alembic revision --autogenerate -m "change"`，审查生成的脚本，再执行 `python -m alembic upgrade head`。几个核心决策：
 
-空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `57b4f9060e21`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
+空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `7d8194ce261b`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
 
 升级到 `31cad6fe4580` 时，旧聊天和知识库时间默认按 PostgreSQL 会话的 `TimeZone` 转换。如果旧应用使用了不同的本地时区，请显式指定，例如 `python -m alembic -x legacy_timestamp_timezone=Asia/Shanghai upgrade head`。旧登录会话的过期时间固定按 UTC 转换。
 

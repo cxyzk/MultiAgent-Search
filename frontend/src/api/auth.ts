@@ -1,5 +1,5 @@
 export interface Account {
-  id: string
+  id: number
   email: string
   display_name: string
   role: 'admin' | 'user'

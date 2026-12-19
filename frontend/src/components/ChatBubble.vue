@@ -1,36 +1,40 @@
 <template>
   <div class="row" :class="'row-' + msg.kind">
     <div class="bubble-wrap">
-      <!-- 思考过程：挂在这条回答上方，默认折叠 -->
-      <div v-if="msg.reasoning" class="reasoning">
-        <button class="reasoning-toggle" type="button" :aria-expanded="reasoningOpen"
-                @click="toggleReasoning">
-          {{ reasoningLabel }}
-          <svg class="reasoning-arrow" :class="{ open: reasoningOpen }" viewBox="0 0 24 24"
-               width="12" height="12" fill="none" stroke="currentColor"
-               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 6l6 6-6 6"/>
-          </svg>
-        </button>
-        <div v-if="reasoningOpen" class="reasoning-body markdown-body"
-             v-html="reasoningHtml" @click="onContentClick"></div>
-      </div>
-      <span v-else-if="thinking" class="thinking-status" role="status">思考中…</span>
+      <ExecutionTrace v-if="msg.kind !== 'user' && (msg.streaming || msg.reasoning || msg.hasTrace || trace?.events.size)"
+                      :msg="msg" :trace="trace" :mobile="mobile" @load="emit('loadTrace', $event)"
+                      @resize-thinking="emit('resizeThinking')" v-slot="{text}">
+        <div class="reasoning-body markdown-body" v-memo="[text, msg.streaming]"
+             v-html="renderMarkdown(text, true)" @click="onContentClick"></div>
+      </ExecutionTrace>
       <div
           v-if="msg.kind === 'assistant' && msg.text"
           class="bubble bubble-assistant markdown-body"
           v-html="renderedHtml"
           @click="onContentClick"
       ></div>
-      <div v-else-if="msg.kind !== 'assistant'" class="bubble" :class="'bubble-' + msg.kind">{{ msg.text }}</div>
+      <div v-else-if="msg.kind === 'error'" class="answer-error" role="alert">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.25"/>
+          <path d="M12 7.5v5.25M12 16.5v.1"/>
+        </svg>
+        <div>
+          <strong>{{ failure.title }}</strong>
+          <div v-if="failure.detail">{{ failure.detail }}</div>
+        </div>
+      </div>
+      <div v-else-if="msg.kind === 'user'" class="bubble bubble-user">{{ msg.text }}</div>
       <div v-if="msg.stopped" class="usage-line">已停止</div>
 
       <!-- 用量统计：仅 assistant 最终回答带，一行灰色小字 -->
       <div v-if="msg.kind === 'assistant' && msg.usage" class="usage-line">
         {{ msg.usage.calls }} 次调用 · {{ formatTokens(msg.usage.total_tokens) }} tokens
         · LLM {{ (msg.usage.llm_latency_ms / 1000).toFixed(1) }}s
-        <span v-if="msg.usage.cache_hit_tokens > 0">
-          · 缓存命中 {{ formatTokens(msg.usage.cache_hit_tokens) }}
+        <span v-if="msg.usage.prompt_tokens > 0"
+              :title="'未命中 ' + (msg.usage.prompt_tokens - msg.usage.cache_hit_tokens) + ' 个输入 Token'">
+          · 缓存命中 {{ (100 * msg.usage.cache_hit_tokens / msg.usage.prompt_tokens).toFixed(1) }}%
+          ({{ formatTokens(msg.usage.cache_hit_tokens) }}/{{ formatTokens(msg.usage.prompt_tokens) }})
         </span>
       </div>
 
@@ -59,26 +63,25 @@ import hljs from 'highlight.js'
 import DOMPurify from 'dompurify'
 import type {ChatMessage} from '../types/types'
 
-const props = defineProps<{ msg: ChatMessage }>()
-const thinking = computed(() => props.msg.streaming && !props.msg.text)
-const reasoningLabel = computed(() => {
-  if (thinking.value) return '思考中…'
-  return props.msg.reasoningSeconds ? `已思考（用时 ${props.msg.reasoningSeconds} 秒）` : '已思考'
-})
+import type {TraceState} from '../composables/useTaskTrace'
+import ExecutionTrace from './ExecutionTrace.vue'
 
-// 点「运行」时把源码抛给 App，由它打开预览抽屉（本组件不碰预览 UI）
-const emit = defineEmits<{ preview: [code: string], reasoningToggle: [] }>()
+const props = defineProps<{ msg: ChatMessage; trace?: TraceState; mobile: boolean }>()
+const emit = defineEmits<{ preview: [code: string]; loadTrace: [taskId: string]; resizeThinking: [] }>()
 
 // 引用列表的展开状态，每条消息独立
 const open = ref(false)
 
-// 思考过程的折叠状态（历史消息默认收起，省空间）
-const reasoningOpen = ref(false)
-
-function toggleReasoning() {
-  reasoningOpen.value = !reasoningOpen.value
-  emit('reasoningToggle')
-}
+const failure = computed(() => {
+  const text = props.msg.text.trim()
+  if (text === '任务执行失败，请重试') {
+    return {title: '未能生成回答', detail: '请稍后再试。'}
+  }
+  if (text === '任务执行超时' || text === '模型响应超时：长时间未收到数据') {
+    return {title: '响应超时', detail: '等待时间过长，请重新发送消息。'}
+  }
+  return {title: props.msg.taskId ? '回答未完成' : '发送失败', detail: text}
+})
 
 /** 1234 → "1.2k"；不足千直接显示 */
 function formatTokens(n: number): string {
@@ -223,9 +226,7 @@ function renderMarkdown(text: string, breaks = false) {
 
 // 每次追加正文都会替换整条消息，单独跟踪文本，避免反复解析已完成的思考过程。
 const answerText = computed(() => props.msg.text)
-const reasoningText = computed(() => props.msg.reasoning ?? '')
 const renderedHtml = computed(() => renderMarkdown(answerText.value))
-const reasoningHtml = computed(() => renderMarkdown(reasoningText.value, true))
 </script>
 
 
@@ -265,15 +266,18 @@ const reasoningHtml = computed(() => renderMarkdown(reasoningText.value, true))
   justify-content: flex-start;
 }
 
-.row-assistant {
+.row-assistant,
+.row-error {
   /* 思考过程、正文和代码框相对输入框两侧等距内缩。 */
   padding-inline: var(--assistant-content-inset, 8px);
 }
 
-.thinking-status {
-  padding: 4px 0;
+.reasoning-body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.75;
   color: var(--text-2);
-  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 /* 气泡公共 */
@@ -309,11 +313,33 @@ const reasoningHtml = computed(() => renderMarkdown(reasoningText.value, true))
   padding-inline: 0;
 }
 
-/* 错误：浅红底 */
-.bubble-error {
-  background: var(--danger-wash);
-  color: var(--danger-text);
+.answer-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-block: 6px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--bg-inset);
+  color: var(--text-2);
   max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.answer-error svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--danger-text);
+}
+
+.answer-error strong {
+  display: block;
+  color: var(--text-1);
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 3px;
 }
 
 .markdown-body {
@@ -554,6 +580,14 @@ const reasoningHtml = computed(() => renderMarkdown(reasoningText.value, true))
 
 /* ===== 移动端 ===== */
 @media (max-width: 768px) {
+  .thinking-toggle ~ .bubble-assistant {
+    padding-top: 0;
+  }
+
+  .thinking-toggle ~ .bubble-assistant :deep(> :first-child) {
+    margin-top: 0;
+  }
+
   /* 用户气泡放宽：窄屏下 72% 会显得太局促 */
   .row-user .bubble-wrap {
     max-width: 86%;

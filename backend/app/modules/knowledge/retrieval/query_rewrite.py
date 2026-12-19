@@ -8,14 +8,13 @@ import json
 import logging
 import re
 from contextlib import nullcontext
-from time import perf_counter
 
 import httpx
 
 from app.core.agent_budget import ModelBudgetExceeded, current_budget
 from app.core.config import settings
 from app.core.llm import get_llm_client
-from app.core.usage import record_llm_call
+from app.core.usage import run_recorded
 from ..prompts import QUERY_REWRITE_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -33,21 +32,20 @@ async def rewrite_query(query: str) -> list[str]:
             timeout=_REWRITE_TIMEOUT, max_retries=0)
         budget = current_budget.get()
         async with budget.model_call(reserve_final=True) if budget else nullcontext():
-            started_at = perf_counter()
-            response = await client.chat.completions.create(
-                model=settings.llm_model,
-                messages=[
-                    {"role": "system", "content": QUERY_REWRITE_PROMPT},
-                    {"role": "user", "content": query},
-                ],
-                temperature=0,
-                max_tokens=256,
-            )
-            if budget:
-                await record_llm_call(
-                    agent_name="query_rewrite", usage=response.usage,
-                    latency_ms=int((perf_counter() - started_at) * 1000),
+            async def send(state):
+                result = await client.chat.completions.create(
+                    model=settings.llm_model,
+                    messages=[
+                        {"role": "system", "content": QUERY_REWRITE_PROMPT},
+                        {"role": "user", "content": query},
+                    ],
+                    temperature=0,
+                    max_tokens=256,
                 )
+                state["usage"] = getattr(result, "usage", None)
+                return result
+
+            response = await run_recorded("query_rewrite", send, retries=0) if budget else await send({})
         content = (response.choices[0].message.content or "").strip()
         # 模型偶尔会包一层 ```json 围栏，先剥掉
         content = content.removeprefix("```json").removeprefix("```").removesuffix("```").strip()

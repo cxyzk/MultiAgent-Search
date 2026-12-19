@@ -71,7 +71,8 @@ class KBService:
     async def list_titles(self, limit: int = 50) -> list[str]:
         """文档标题清单：喂给主 agent 判断"这个问题属不属于知识库的主题"。"""
         rows = (await self.db.execute(
-            select(Document.title).where(True if admin_scope() else Document.is_shared).order_by(Document.created_at.desc()).limit(limit)
+            select(Document.title).where(True if admin_scope() else Document.is_shared)
+            .order_by(Document.created_at.desc(), Document.id).limit(limit)
         )).scalars().all()
         return list(rows)
 

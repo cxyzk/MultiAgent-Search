@@ -20,6 +20,7 @@ from app.modules.agent.trace import trace_step
 from .context_builder import HistoryWindow, MESSAGE_OVERHEAD, estimate_tokens
 
 logger = logging.getLogger(__name__)
+COMPACT_PERCENT = 65
 SUMMARY_PROMPT = load(Path(__file__).parent, "summary")
 
 
@@ -152,7 +153,11 @@ async def load_history(factory: async_sessionmaker[AsyncSession], session_id: st
         input_limit = min(12000, settings.agent_context_tokens - 2 * settings.agent_summary_tokens - 512)
         if not through or reserve < 64 or input_limit < 64 or budget.model_calls_left <= 1:
             return fallback
-        compact, through = await recent_history(db, session_id, tokens - reserve, after=cursor)
+        # Leave room for several new turns without shortening a recent answer just for cache reuse.
+        target = tokens * COMPACT_PERCENT // 100 - reserve
+        latest_cost = sum(estimate_tokens(m["content"]) + MESSAGE_OVERHEAD for m in recent[-2:])
+        keep = min(tokens - reserve, max(target, latest_cost))
+        compact, through = await recent_history(db, session_id, keep, after=cursor)
 
     version = saved.version if saved else 0
     # Older sessions can have multiple batches. Commit each cursor before moving on.

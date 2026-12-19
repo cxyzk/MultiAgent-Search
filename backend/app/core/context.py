@@ -13,4 +13,5 @@ def admin_scope() -> bool:
 
 
 
+memory_refs: ContextVar[list[dict] | None] = ContextVar("memory_refs", default=None)
 current_task: ContextVar[dict | None] = ContextVar("current_task", default=None)

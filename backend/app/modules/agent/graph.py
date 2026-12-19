@@ -12,7 +12,7 @@ from langgraph.runtime import Runtime
 from app.core.agent_budget import AgentBudget, ModelBudgetExceeded, current_budget
 from app.core.config import settings
 from app.core.llm import get_llm_client
-from app.core.usage import record_llm_call
+from app.core.usage import run_recorded
 from app.modules.memory.context_builder import HistoryLoader
 from .trace import trace_step
 
@@ -82,6 +82,15 @@ async def execute_tool(tool_call, ctx: "AgentContext") -> str:
 async def _call_model(messages, tools, on_token, agent_name: str = "agent",
                       deep_think: bool = False, on_reasoning=None,
                       timeout: asyncio.Timeout | None = None):
+    async def request(state):
+        return await _request_model(state, messages, tools, on_token, agent_name, deep_think, on_reasoning, timeout)
+
+    return await run_recorded(agent_name, request, timeout=timeout)
+
+
+async def _request_model(state, messages, tools, on_token, agent_name: str = "agent",
+                      deep_think: bool = False, on_reasoning=None,
+                      timeout: asyncio.Timeout | None = None):
     """调一次 LLM，返回 (content, tool_calls, 放回 messages 用的 assistant 消息)。
 
     on_token 非空时走流式：content 增量实时转发给调用方，
@@ -91,7 +100,6 @@ async def _call_model(messages, tools, on_token, agent_name: str = "agent",
     on_reasoning 非空时把 reasoning_content（思考过程）单独转发，不和正文混在一起。
     每次调用都会把 token 用量/耗时记到 llm_calls 表（观测失败不影响主流程）。
     """
-    started_at = time.perf_counter()
     # 思考强度：关闭时不产出 reasoning_content（reasoning_effort=none，实测 completion 16→9），
     # 开启时用 high（实测思考 token ~77→180）。两者是同一个参数的不同档位，切换成本为零。
     extra_body = {"reasoning_effort": "high" if deep_think else "none"}
@@ -104,11 +112,10 @@ async def _call_model(messages, tools, on_token, agent_name: str = "agent",
             extra_body=extra_body,
             **({"tools": tools, "tool_choice": "auto"} if tools else {}),
         )
+        state.update(started=True, usage=resp.usage)
         msg = resp.choices[0].message
         if on_reasoning and getattr(msg, "reasoning_content", None):
             await on_reasoning(msg.reasoning_content)
-        latency_ms = int((time.perf_counter() - started_at) * 1000)
-        await record_llm_call(agent_name=agent_name, usage=resp.usage, latency_ms=latency_ms)
         return msg.content, msg.tool_calls, msg.model_dump(exclude_unset=True)
     content_parts: list[str] = []
     #工具拼装
@@ -122,13 +129,13 @@ async def _call_model(messages, tools, on_token, agent_name: str = "agent",
         stream=True,
         stream_options={"include_usage": True},   # ★ 让最后一个 chunk 带 usage
     )
-    last_usage = None
+    state["started"] = True
     async with stream:
         async for chunk in stream:
             if timeout is not None:
                 timeout.reschedule(asyncio.get_running_loop().time() + settings.agent_model_timeout)
             if getattr(chunk, "usage", None):          # ★ 先捕获（这个 chunk 的 choices 是空的）
-                last_usage = chunk.usage
+                state["usage"] = chunk.usage
             if not chunk.choices:
                 continue  # 某些服务商最后一个 chunk 的 choices 是空的
             delta = chunk.choices[0].delta
@@ -148,8 +155,6 @@ async def _call_model(messages, tools, on_token, agent_name: str = "agent",
                     slot["arguments"] += tc.function.arguments  # 累加，不是覆盖！
 
     content = "".join(content_parts)
-    latency_ms = int((time.perf_counter() - started_at) * 1000)
-    await record_llm_call(agent_name=agent_name, usage=last_usage, latency_ms=latency_ms)
 
     tool_calls = [
         SimpleNamespace(id=s["id"],

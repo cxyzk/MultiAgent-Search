@@ -18,10 +18,6 @@
           <span>MultiAgent-Search</span>
         </div>
 
-        <button class="new-btn" @click="createSession">
-          <NewChatIcon/>
-          开启新会话
-        </button>
         <button v-if="account.role === 'admin'" class="new-btn kb-btn" type="button" @click="kbOpen = true">
           <span class="kb-btn-icon">📚</span>
           知识库
@@ -69,6 +65,12 @@
       <div class="account-bar">
         <Transition name="account-pop">
           <div v-if="accountMenu" class="account-popover" role="menu" @click.stop @keydown.escape="accountMenu = false">
+            <button class="account-menu-item personalize" type="button" role="menuitem" @click="openPersonalization">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
+              </svg>
+              <span>设置</span>
+            </button>
             <button class="account-menu-item" type="button" role="menuitem" @click="onLogout">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20H9"/>
@@ -81,6 +83,7 @@
         </Transition>
         <button
             class="account-card"
+            :aria-label="'账号菜单 · ' + account.display_name"
             type="button"
             aria-haspopup="menu"
             :aria-expanded="accountMenu"
@@ -96,6 +99,9 @@
             <circle cx="12" cy="12" r="1.7"/>
             <circle cx="19" cy="12" r="1.7"/>
           </svg>
+        </button>
+        <button class="compose-btn" type="button" title="新建会话" aria-label="新建会话" @click="createSession">
+          <NewChatIcon/>
         </button>
       </div>
 
@@ -149,18 +155,9 @@
         <main ref="listEl" class="message-list">
           <div ref="innerEl" class="message-inner">
             <div v-if="notice" class="notice">{{ notice }}</div>
-            <template v-for="m in visibleMessages" :key="m.id">
-              <ChatBubble :msg="m" @preview="onPreview" @reasoning-toggle="preserveReadingPosition"/>
-              <ExecutionTrace
-                  v-if="m.kind === 'user' && m.taskId && (m.hasTrace || taskTraces.get(m.taskId)?.events.size)"
-                  :events="taskTraces.get(m.taskId)?.events"
-                  :status="taskTraces.get(m.taskId)?.status"
-                  :loading="Boolean(taskTraces.get(m.taskId)?.requests)"
-                  :failed="taskTraces.get(m.taskId)?.failed"
-                  @load="loadTrace(m.taskId)"
-                  @toggle="preserveReadingPosition"
-              />
-            </template>
+            <ChatBubble v-for="m in visibleMessages" :key="m.id" :msg="m" :mobile="isMobile"
+                        :trace="m.taskId && m.kind !== 'user' ? taskTraces.get(m.taskId) : undefined"
+                        @preview="onPreview" @load-trace="loadTrace" @resize-thinking="preserveReadingPosition"/>
             <h1 v-if="emptyChat" class="empty-hint">
               {{ emptyHint }}
             </h1>
@@ -263,6 +260,7 @@
         @confirm="onDeleteConfirm"
         @cancel="deleteDialog.open = false"
     />
+    <MemoryPanel v-if="route.name === 'personalization'" :initial-settings="initialSettings" @close="closePersonalization"/>
     <KbPanel v-if="account.role === 'admin'" :open="kbOpen" @close="kbOpen = false"/>
     <HtmlPreview :open="preview.open" :code="preview.code" @close="preview.open = false"/>
 
@@ -286,9 +284,11 @@ import {hapticTap} from '../utils/haptic'
 import {isAxiosError} from 'axios'
 import type {ChatMessage, Citation, ServerEvent, TaskStatus} from '../types/types'
 import ChatBubble from '../components/ChatBubble.vue'
-import ExecutionTrace from '../components/ExecutionTrace.vue'
 import HtmlPreview from '../components/HtmlPreview.vue'
 import NewChatIcon from '../components/NewChatIcon.vue'
+import {useRoute, useRouter} from 'vue-router'
+import readMemorySettings from '../api'
+import MemoryPanel from '../components/MemoryPanel.vue'
 import KbPanel from '../components/KbPanel.vue'
 import ThinkingIcon from '../components/ThinkingIcon.vue'
 import SearchIcon from '../components/SearchIcon.vue'
@@ -348,6 +348,7 @@ const visibleMessages = computed<ChatMessage[]>(() => running.value ? [
   {
     id: draftId.value,
     kind: 'assistant',
+    taskId: activeTask.value || undefined,
     text: streamingText.value,
     reasoning: reasoningText.value || undefined,
     streaming: true,
@@ -366,6 +367,27 @@ function pickEmptyHint(): void {
   emptyHint.value = others[Math.floor(Math.random() * others.length)]
 }
 // ★ 知识库面板开关
+const route = useRoute()
+const router = useRouter()
+let initialSettings: Promise<boolean> | undefined
+
+function preloadSettings() {
+  const pending = readMemorySettings.get<{enabled: boolean}>('/memories/settings').then(r => r.data.enabled)
+  initialSettings = pending
+  // The menu can close without opening the dialog.
+  void pending.catch(() => {
+    if (initialSettings === pending) initialSettings = undefined
+  })
+}
+
+function openPersonalization() {
+  accountMenu.value = false
+  void router.push({name: 'personalization', state: {fromChat: true}})
+}
+function closePersonalization() {
+  if (window.history.state?.fromChat) router.back()
+  else void router.replace('/')
+}
 const kbOpen = ref(false)
 const accountMenu = ref(false)
 // ★ HTML 预览抽屉：哪段代码在跑。code 为空 = 从没打开过
@@ -380,15 +402,14 @@ let pendingCitations: Citation[] = []
 const sessionPath = /^\/c\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/?$/i
 
 function readSessionId(): string | null {
-  return sessionPath.exec(location.pathname)?.[1]?.toLowerCase() ?? null
+  return sessionPath.exec(route.path)?.[1]?.toLowerCase() ?? null
 }
 
 function writeSessionPath(id: string | null, replace: boolean): void {
   const path = id ? '/c/' + id : '/'
-  if (location.pathname === path) return
-  const url = path + location.search + location.hash
-  if (replace) window.history.replaceState(null, '', url)
-  else window.history.pushState(null, '', url)
+  if (route.name === 'personalization' || route.path === path) return
+  const target = {path, query: route.query, hash: route.hash}
+  void (replace ? router.replace(target) : router.push(target))
 }
 
 // 每个标签页通过自己的 URL 恢复会话。
@@ -398,7 +419,9 @@ writeSessionPath(sessionId.value, true)
 localStorage.removeItem('session_id')
 
 function onHistoryChange(): void {
-  switchSession(readSessionId(), true)
+  if (route.name !== 'personalization' && readSessionId() !== sessionId.value) {
+    switchSession(readSessionId(), true)
+  }
 }
 
 // ★ 侧边栏的会话列表
@@ -477,6 +500,7 @@ function closeMenu(): void {
 function toggleAccountMenu(): void {
   menu.value.visible = false
   accountMenu.value = !accountMenu.value
+  if (accountMenu.value) preloadSettings()
 }
 
 function onLogout(): void {
@@ -729,7 +753,9 @@ function handleEvent(msg: ServerEvent): void {
   }
   switch (msg.type) {
     case 'trace':
-      receiveTrace(msg)
+      // 在工具事件前提交同一帧内尚未显示的思考文本。
+      if (pendingReasoning) flushStreamUpdate()
+      receiveTrace({...msg, reasoning_offset: msg.reasoning_offset ?? reasoningText.value.length})
       if (msg.seq > 1 && !taskTraces.get(msg.task_id)?.events.has(msg.seq - 1)) {
         loadTrace(msg.task_id)
       }
@@ -759,23 +785,20 @@ function handleEvent(msg: ServerEvent): void {
     case 'result':
     case 'stopped':
       flushStreamUpdate()
-      if (msg.content || msg.type === 'result') {
-        const usage = msg.type === 'result' ? msg.usage : undefined
-        messages.value.push({
-          id: draftId.value--,
-          kind: 'assistant',
-          text: msg.content,
-          citations: pendingCitations.length ? pendingCitations : undefined,
-          usage,
-          stopped: msg.type === 'stopped',
-          reasoning: reasoningText.value || undefined,
-          reasoningSeconds: usage?.thinking_ms
-              ? Math.max(1, Math.round(usage.thinking_ms / 1000))
-              : undefined,
-        })
-      } else {
-        notice.value = '已停止'
-      }
+      const usage = msg.type === 'result' ? msg.usage : undefined
+      messages.value.push({
+        id: draftId.value--,
+        kind: 'assistant',
+        taskId: msg.task_id,
+        text: msg.content,
+        citations: pendingCitations.length ? pendingCitations : undefined,
+        usage,
+        stopped: msg.type === 'stopped',
+        reasoning: reasoningText.value || undefined,
+        reasoningSeconds: usage?.thinking_ms
+            ? Math.max(1, Math.round(usage.thinking_ms / 1000))
+            : undefined,
+      })
       pendingCitations = []
       reasoningText.value = ''
       streamingText.value = ''
@@ -783,8 +806,11 @@ function handleEvent(msg: ServerEvent): void {
       void loadSessions()   // 标题/排序变了，刷新侧边栏
       break
     case 'error':
-      clearStreamUpdate()
-      push('error', msg.error)
+      flushStreamUpdate()
+      messages.value.push({
+        id: draftId.value--, kind: 'error', text: msg.error,
+        taskId: msg.task_id, reasoning: reasoningText.value || undefined,
+      })
       pendingCitations = []
       reasoningText.value = ''
       streamingText.value = ''
@@ -853,22 +879,36 @@ async function restoreHistory() {
     ])
     // 期间又切了会话 → 这次结果作废，否则会用旧会话的内容覆盖新会话
     if (target !== sessionId.value || version !== historyVersion) return
-    messages.value = data.map((m, i) => ({
-      id: i,
-      kind: m.role,
-      text: m.content,
-      taskId: m.task_id ?? undefined,
-      hasTrace: m.has_trace,
-      reasoning: m.reasoning || undefined,
-      reasoningSeconds: m.usage?.thinking_ms
-          ? Math.max(1, Math.round(m.usage.thinking_ms / 1000))
-          : undefined,
-      usage: m.usage || undefined,
-      stopped: m.stopped,
-    }))
-    // ★ 精确判断：有没有正在跑的任务（替换原来"最后一条是不是 user"的启发式）
-    activeTask.value = tasks.find((t) => t.status === 'running')?.id ?? ''
+    activeTask.value = tasks.find(t => t.status === 'running')?.id ?? ''
     running.value = Boolean(activeTask.value)
+    // 历史接口在提问上标记轨迹。按任务配对，避免中断的轨迹落到下一轮回答上。
+    const statuses = new Map(tasks.map(t => [t.id, t.status]))
+    const traced = new Set(data.filter(m => m.has_trace && m.task_id).map(m => m.task_id))
+    const answered = new Set(data.filter(m => m.role === 'assistant').map(m => m.task_id))
+    const history: ChatMessage[] = []
+    for (const m of data) {
+      const hasTrace = Boolean(m.task_id && traced.has(m.task_id))
+      const taskStatus = m.task_id ? statuses.get(m.task_id) : undefined
+      history.push({
+        id: history.length,
+        kind: m.role,
+        text: m.content,
+        taskId: m.task_id ?? undefined,
+        taskStatus,
+        hasTrace: m.role === 'assistant' && hasTrace,
+        reasoning: m.reasoning || undefined,
+        reasoningSeconds: m.usage?.thinking_ms
+            ? Math.max(1, Math.round(m.usage.thinking_ms / 1000))
+            : undefined,
+        usage: m.usage || undefined,
+        stopped: m.stopped,
+      })
+      if (m.role === 'user' && m.task_id && hasTrace && !answered.has(m.task_id)
+          && m.task_id !== activeTask.value) {
+        history.push({id: history.length, kind: 'assistant', text: '', taskId: m.task_id, hasTrace, taskStatus})
+      }
+    }
+    messages.value = history
     for (const task of tasks) {
       if (task.status === 'running') loadTrace(task.id)
       else if (taskTraces.has(task.id)) loadTrace(task.id, task.status)
@@ -983,8 +1023,8 @@ function updateStick(): void {
   stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
 }
 
-// 展开或收起思考后，在 ResizeObserver 自动贴底前按新高度重新判断。
-async function preserveReadingPosition(): Promise<void> {
+// 用户手动展开思考时保留当前阅读位置，避免列表随高度变化跳到底部。
+async function preserveReadingPosition() {
   const list = listEl.value
   if (!list) return
   const top = list.scrollTop
@@ -1014,6 +1054,7 @@ onMounted(() => {
     ro.observe(innerEl.value)
     if (listEl.value) ro.observe(listEl.value)
   }
+  document.addEventListener('scroll', closeMenu, true)
   listEl.value?.addEventListener('scroll', updateStick, {passive: true})
 
   // 移动端断点：768px 以下走抽屉模式
@@ -1023,7 +1064,6 @@ onMounted(() => {
   window.visualViewport?.addEventListener('resize', syncViewport)
   window.visualViewport?.addEventListener('scroll', syncViewport)
 
-  window.addEventListener('popstate', onHistoryChange)
   void loadSessions().then(() => {
     if (!sessionId.value || navigation !== 0 || !listEl.value) return
     if (sessions.value.some(s => s.id === sessionId.value)) connect(sessionId.value)
@@ -1034,9 +1074,9 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearStreamUpdate()
-  window.removeEventListener('popstate', onHistoryChange)
   ro?.disconnect()                                   // 停止观察内容高度
   ro = null
+  document.removeEventListener('scroll', closeMenu, true)
   listEl.value?.removeEventListener('scroll', updateStick)
   mql?.removeEventListener('change', syncMobile)
   window.visualViewport?.removeEventListener('resize', syncViewport)
@@ -1048,14 +1088,53 @@ onUnmounted(() => {
   // SSE 连接由 useChatStream 内部的 onUnmounted 自动清理
 })
 
+watch(() => route.path, () => {
+  if (route.name !== 'personalization') initialSettings = undefined
+  onHistoryChange()
+})
 </script>
 
 
 <style scoped>
 
 .account-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.account-bar .account-card {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.compose-btn {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  margin-right: 10px;
+  background-clip: content-box;
+  padding: 4px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--bg);
+  background-color: var(--text-1);
+  cursor: pointer;
+  transition: transform .15s, opacity .15s;
+}
+
+.compose-btn:hover { opacity: .85; }
+.compose-btn:active { transform: scale(.94); }
+.compose-btn:focus-visible { outline: 2px solid var(--accent-brand); outline-offset: 2px; }
+@media (min-width: 769px) {
+  .sidebar.collapsed .compose-btn { display: none; }
+  .sidebar.collapsed .account-card { flex: none; }
+}
+
+.account-bar {
   position: relative;
-  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  padding: 8px 12px calc(4px + env(safe-area-inset-bottom));
 }
 .account-popover {
   position: absolute;
@@ -1086,6 +1165,7 @@ onUnmounted(() => {
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
+.account-menu-item.personalize { color: var(--text-1); }
 .account-menu-item svg {
   flex: none;
   width: 17px;
@@ -1113,9 +1193,10 @@ onUnmounted(() => {
   transform: translateY(4px) scale(0.98);
 }
 .account-card {
+  min-height: 44px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   /* 与 .sidebar-inner 同一思路：宽度锁死，外层侧边栏收缩只做裁剪，
      内容不参与重排，折叠/展开就不会抖动；宽度与上方 session-item 对齐 */
   flex: none;
@@ -1149,15 +1230,16 @@ onUnmounted(() => {
 .account-avatar {
   display: grid;
   place-items: center;
-  flex: none;
-  width: 34px;
-  height: 34px;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
-  background: var(--accent-wash);
-  color: var(--accent-brand);
+  background: var(--accent);
+  color: var(--on-accent);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 400;
   line-height: 1;
+  overflow: hidden;
 }
 .account-meta {
   display: flex;
@@ -1172,7 +1254,7 @@ onUnmounted(() => {
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: 13.5px;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1.35;
   color: var(--text-1);
 }
@@ -1186,15 +1268,20 @@ onUnmounted(() => {
 @media(min-width:769px) {
   /* 折叠态：文字和三点按钮淡出（仍占位，不改变行高）；头像平移到 48px 窄条正中 */
   .sidebar.collapsed .account-card {
-    transform: translateX(-15px);
-    pointer-events: none;
+    width: 44px;
+    padding: 0;
+    justify-content: center;
+    transform: translateX(-10px);
   }
   .sidebar.collapsed .account-meta,
   .sidebar.collapsed .account-more {
-    opacity: 0;
+    display: none;
   }
   .sidebar.collapsed .account-popover {
-    display: none;
+    position: fixed;
+    left: 54px;
+    bottom: calc(6px + env(safe-area-inset-bottom));
+    width: 190px;
   }
 }
 .app-shell {
@@ -1304,6 +1391,7 @@ onUnmounted(() => {
   min-height: 0;
   overflow: hidden; /* 折叠时裁掉内层，而不是让内容重排 */
   transition: width 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  padding-bottom: 0;
 }
 
 /* 折叠态：变成 48px 窄条，只留按钮 */
@@ -1397,7 +1485,7 @@ onUnmounted(() => {
   transform: translateY(-1px);
 }
 
-/* 知识库入口：比"开启新会话"弱一档，避免两个主按钮抢注意力 */
+/* 知识库入口 */
 .kb-btn {
   margin-top: 0;
   /* 字号收小一档做层次即可，颜色继承全局 body 的 #0f1115 */
@@ -1465,7 +1553,7 @@ onUnmounted(() => {
 /* 分组间隔：对齐参考稿的 Margin 16px + Padding 4px。
    之前只给了 6px，组与组之间太挤，"昨天""7天内"贴得紧 */
 .session-group + .session-group {
-  margin-top: 16px;
+  margin-top: 8px;
   padding-top: 4px;
 }
 
@@ -1905,12 +1993,12 @@ onUnmounted(() => {
 
 @media (hover: hover) {
   .send-btn:hover:not(:disabled) {
-    background: #2563eb;
+    background: var(--accent-hover);
   }
 }
 
 .send-btn:active:not(:disabled) {
-  background: #2563eb;
+  background: var(--accent-hover);
   transform: scale(0.97);
 }
 

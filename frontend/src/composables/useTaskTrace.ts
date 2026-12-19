@@ -2,7 +2,7 @@ import {reactive} from 'vue'
 import {fetchTaskTrace} from '../api/session'
 import type {TaskStatus, TraceEvent} from '../types/types'
 
-interface TraceState {
+export interface TraceState {
   events: Map<number, TraceEvent>
   status: TaskStatus
   requests: number
@@ -34,7 +34,10 @@ export function useTaskTrace() {
     trace.failed = false
     try {
       const snapshot = await fetchTaskTrace(sessionId, taskId)
-      for (const event of snapshot.events) trace.events.set(event.seq, event)
+      for (const event of snapshot.events) {
+        // 旧服务的快照没有位置，保留实时收到的同一事件。
+        if (event.reasoning_offset != null || !trace.events.has(event.seq)) trace.events.set(event.seq, event)
+      }
       if (snapshot.status !== 'running') {
         trace.status = snapshot.status
         trace.complete = true

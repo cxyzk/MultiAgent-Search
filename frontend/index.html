@@ -6,6 +6,15 @@
          响应式断点（768px）永远不生效，字体也会被缩得很小 -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"/>
     <meta name="theme-color" content="#ffffff"/>
+    <script>
+      (() => {
+        let mode
+        try { mode = localStorage.getItem('theme') } catch {}
+        const dark = mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+      })()
+    </script>
     <title>MultiAgent-Search</title>
 </head>
 <body>

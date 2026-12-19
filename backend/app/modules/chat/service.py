@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.agent_budget import ModelBudgetExceeded, ModelCallTimeout
 from app.core.config import settings
 from app.core.context import current_task
+from app.core.context import memory_refs
 from app.core.usage import summarize_task_usage
 from app.db.models import Message, Session, Task, TaskTraceEvent
 from app.modules.agent.main import run_main_agent
@@ -35,6 +36,7 @@ from app.modules.knowledge.service import KBService
 from app.modules.memory.context_builder import HistoryLoader
 from app.modules.memory.evidence import reference_urls
 from app.modules.memory.service import load_history, recent_history
+from app.modules.memory.personal import with_personal_memory
 from app.core.context import current_user
 from .sse import sse_service
 
@@ -254,6 +256,7 @@ class TaskRunner:
         ctx_token = current_task.set({"session_id": req.session_id, "task_id": task_id})
         # 思考过程：透传给前端的同时留一份，任务结束时挂到最终回答上
         reasoning_parts: list[str] = []
+        reasoning_offset = 0
         answer_parts: list[str] = []
         started_at = time.perf_counter()
         first_token_at: float | None = None
@@ -267,6 +270,7 @@ class TaskRunner:
                 if trace_failed:
                     return
                 trace_seq += 1
+                payload = {**payload, "reasoning_offset": reasoning_offset}
                 try:
                     async with self._session_factory.begin() as db:
                         db.add(TaskTraceEvent.from_event(task_id, trace_seq, payload))
@@ -279,7 +283,10 @@ class TaskRunner:
                 })
 
         async def forward_reasoning(delta: str) -> None:
+            nonlocal reasoning_offset
             reasoning_parts.append(delta)
+            # 与前端 String.slice 的 UTF-16 下标一致，包括 emoji。
+            reasoning_offset += len(delta.encode("utf-16-le")) // 2
             if on_reasoning:
                 await on_reasoning(delta)
 
@@ -301,7 +308,7 @@ class TaskRunner:
                 return await run_main_agent(query,
                                               on_progress=on_progress,
                                               history=history if isinstance(history, list) else [],
-                                              history_loader=history if callable(history) else None,
+                                              history_loader=with_personal_memory(self._session_factory, history),
                                               on_token=forward_token,
                                               on_message=on_message,
                                               deep_think=getattr(req, "deep_think", False),
@@ -309,6 +316,8 @@ class TaskRunner:
                                               allow_search=web_search,
                                               kb_titles=kb_titles)
 
+        refs = []
+        refs_token = memory_refs.set(refs)
         trace_token = trace_sink.set(write_trace)
         try:
             await sse_service.push(req.session_id, {
@@ -332,6 +341,8 @@ class TaskRunner:
 
             # ④ 只推送，不再落库（原来的 append(assistant) 删掉）；附上本任务的用量汇总
             usage = await summarize_task_usage(task_id)
+            if refs:
+                usage["memories"] = refs
             # "已思考（用时 N 秒）"= 开始 → 首个回答 token；和 LLM 总耗时是两个口径
             if first_token_at is not None:
                 usage["thinking_ms"] = int((first_token_at - started_at) * 1000)
@@ -369,6 +380,7 @@ class TaskRunner:
                 req.session_id, task_id, "error", "任务执行失败，请重试", detail=str(exc),
             )
         finally:
+            memory_refs.reset(refs_token)
             trace_sink.reset(trace_token)
             current_task.reset(ctx_token)   # ★ 复位，避免上下文泄漏到后续任务
 

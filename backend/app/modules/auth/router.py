@@ -7,10 +7,10 @@ from secrets import token_urlsafe
 from time import monotonic
 
 import jwt
+from .schemas import AccountProfile, Credentials
 from .passwords import hasher, verify_password
 from app.core.config import settings
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import delete, select
 
 from app.core.context import current_user
@@ -107,22 +107,17 @@ async def check_session(request: Request, user: User = Depends(require_user)):
                 raise HTTPException(404, "会话不存在")
 
 
-class Credentials(BaseModel):
-    email: str = Field(min_length=1, max_length=254)
-    password: SecretStr = Field(min_length=1, max_length=256)
+def profile(user: User) -> AccountProfile:
+    return AccountProfile(id=user.id, email=user.email, display_name=user.display_name, role=user.role)
 
 
-def profile(user):
-    return dict(id=str(user.id), email=user.email, display_name=user.display_name, role=user.role)
-
-
-@router.get("/me")
+@router.get("/me", response_model=AccountProfile)
 async def me(response: Response, user: User = Depends(require_user)):
     response.headers["Cache-Control"] = "no-store"
     return profile(user)
 
 
-@router.post("/login")
+@router.post("/login", response_model=AccountProfile)
 async def login(body: Credentials, request: Request, response: Response):
     host = request.client.host if request.client else "local"
     recent = attempts[host]
@@ -132,7 +127,7 @@ async def login(body: Credentials, request: Request, response: Response):
         raise HTTPException(429, "尝试次数过多，请稍后再试")
     recent.append(monotonic())
     async with SessionLocal() as db:
-        user = await db.scalar(select(User).where(User.email == body.email.strip().lower()))
+        user = await db.scalar(select(User).where(User.email == body.email))
     password = body.password.get_secret_value()
     replacement = None
     async with slots:
@@ -158,7 +153,7 @@ async def login(body: Credentials, request: Request, response: Response):
     return profile(user)
 
 
-@router.post("/refresh")
+@router.post("/refresh", response_model=AccountProfile)
 async def refresh(request: Request, response: Response):
     claims = read_token(request, "refresh")
     user = await lookup(claims)

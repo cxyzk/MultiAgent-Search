@@ -1,8 +1,12 @@
+import re
 from datetime import datetime
 
 from app.core.config import settings
 from app.core.tool_schema import tool_schema
 from app.modules.memory.context_builder import HistoryLoader, fit_history, history_budget
+from app.db.session import SessionLocal
+from app.modules.memory.personal import memory_enabled, MEMORY_SCHEMA, memory_tool
+from app.modules.memory.research import RECALL_RESEARCH_SCHEMA, recall_research
 from app.modules.memory.evidence import RECALL_EVIDENCE_SCHEMA, recall_evidence
 from app.modules.skill.loader import skill_registry
 from app.modules.skill.tool import LOAD_SKILL_TOOL_SCHEMA, load_skill
@@ -36,14 +40,22 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
     today = f"{now:%Y-%m-%d} " + "周" + "一二三四五六日"[now.weekday()]
 
     # 知识库主题清单：让模型知道"哪些问题该先查库"，否则通用问题它会凭记忆直接答
-    titles_text = "、".join(kb_titles) if kb_titles else "（暂无文档）"
+    titles_text = "、".join(sorted(kb_titles)) if kb_titles else "（暂无文档）"
 
     tools = [KB_SEARCH_TOOL_SCHEMA, WEATHER_AGENT_SCHEMA]
     tool_map = {"kb_search": kb_search, "weather_agent": run_weather_agent}
+    enabled = False
+    if history_loader:
+        async with SessionLocal() as db:
+            enabled = await memory_enabled(db)
     if history_loader:
         tools.append(RECALL_EVIDENCE_SCHEMA)
         tool_map["recall_evidence"] = recall_evidence
-
+    if enabled:
+        tools.append(MEMORY_SCHEMA)
+        tool_map["manage_memory"] = memory_tool(query)
+        tools.append(RECALL_RESEARCH_SCHEMA)
+        tool_map["recall_research"] = recall_research
     # Skills：只有 name + 用途进 prompt（几十 token），正文靠 load_skill 按需拉取
     skill_catalog = ""
     if settings.skill_enabled:
@@ -68,6 +80,19 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
             "\n\n【系统限制】用户已关闭联网搜索：search_agent 和 fetch_url 工具不可用。"
             "不要尝试联网、也不要承诺稍后重试；基于已有知识回答，"
             "对可能过时的信息如实说明。"
+        )
+
+    if history_loader and not enabled:
+        system_prompt += "\n用户关闭了长期记忆。仅使用当前会话，禁止声称保存了记忆或查看了其他会话。"
+
+    if re.fullmatch(r"(?:请)?(?:继续|接着)(?:说|讲|写|往下说|往下讲|往下写)?(?:吧|啊|呢)?[。！!，,~～…]*", query.strip()):
+        tools = []
+        tool_map = {}
+        system_prompt += (
+            "\n本轮是简短续聊。只接着当前会话最近一轮的内容继续，不启动调研。"
+            "优先完成上一条回答未讲完的部分或明确提出的下一步。"
+            "如果没有当前会话的问答、方向不明确或需要新资料，简短询问用户想继续哪部分。"
+            "账号记忆不能单独作为续聊主题。"
         )
 
     budget = history_budget(system_prompt, tools, query)

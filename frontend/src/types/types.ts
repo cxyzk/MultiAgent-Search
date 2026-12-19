@@ -9,6 +9,7 @@ export interface Citation {
 }
 
 export interface UsageInfo {
+  memories?: {kind: string; name: string; value: string; date: string; urls?: string[]; session_id?: string}[] | null
   calls: number             // 本任务 LLM 调用次数
   prompt_tokens: number
   completion_tokens: number
@@ -25,6 +26,7 @@ export interface ChatMessage {
   text: string
   taskId?: string
   hasTrace?: boolean
+  taskStatus?: TaskStatus
   streaming?: boolean
   stopped?: boolean
   citations?: Citation[]   // 仅 assistant 消息可能带，渲染"参考片段"
@@ -40,6 +42,7 @@ export interface TraceEvent {
   type: 'trace'
   task_id: string
   seq: number
+  reasoning_offset?: number | null
   step_id: string
   parent_step_id: string | null
   agent: string

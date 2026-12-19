@@ -7,6 +7,7 @@
    3. 加深色只需在下方追加 html[data-theme="dark"] 覆盖同名变量
    ============================================================ */
 :root {
+    --accent-hover: #2563eb;
     /* 表面：层级越靠前越亮 */
     --bg:                #fff;
     --bg-sunken:         #f9fafb;                     /* 侧边栏、分组吸顶条 */
@@ -51,6 +52,11 @@
     --success:           #22c55e;
     --success-text:      #16a34a;
     --warning-wash:      #fef3c7;
+    --partial-text:      #6656a5;
+    --trace-violet:      #7355bd;
+    --trace-blue:        #346aca;
+    --trace-green:       #23834e;
+    --trace-teal:        #087f8c;
     --warning-text:      #92400e;
 
     /* 结构 */
@@ -63,6 +69,64 @@
     --toast-bg:        #000;
     --toast-text:      #fff;
 }
+
+html[data-theme="dark"] {
+    --bg: #191919;
+    --bg-sunken: #111111;
+    --bg-raised: #222222;
+    --bg-inset: #2b2b2b;
+    --bg-hover: #323232;
+    --bg-hover-strong: #404040;
+    --bg-hover-inset: rgb(255 255 255 / 9%);
+    --bg-active: #444;
+    --text-1: #f0f0f0;
+    --text-2: #b4b4b8;
+    --text-disabled: #86868b;
+    --text-group: #a3a3a7;
+    --border-subtle: #2c2c2c;
+    --border: #3b3b3d;
+    --border-strong: #555558;
+    --accent: #8db7ff;
+    --accent-hover: #acccff;
+    --accent-ink: #a4c7ff;
+    --accent-brand: #98bdff;
+    --accent-wash: #202e40;
+    --accent-wash-faint: #1c2634;
+    --accent-wash-active: #303b4d;
+    --accent-wash-strong: #354a65;
+    --accent-border: #465f82;
+    --accent-border-strong: #6384ae;
+    --accent-ring: rgb(130 176 255 / 25%);
+    --accent-grip: rgb(130 176 255 / 50%);
+    --on-accent: #101827;
+    --danger: #ff8989;
+    --danger-hover: #ffa1a1;
+    --danger-text: #ffaaaa;
+    --danger-wash: #442525;
+    --danger-wash-weak: #382323;
+    --success: #54da8c;
+    --success-text: #72db9f;
+    --warning-wash: #41341d;
+    --partial-text: #c1b5fa;
+    --trace-violet: #b8a1ff;
+    --trace-blue: #8db7ff;
+    --trace-green: #70d99b;
+    --trace-teal: #62ceda;
+    --warning-text: #ffd78d;
+    --mask: rgb(0 0 0 / 60%);
+    --scroll-thumb: rgb(255 255 255 / 20%);
+    --highlight-line: rgb(255 255 255 / 8%);
+    --toast-bg: #ececec;
+    --toast-text: #191919;
+}
+
+html[data-theme="dark"] .hljs { color: #e6edf3; }
+html[data-theme="dark"] .hljs :is(.hljs-keyword,.hljs-type,.hljs-built_in,.hljs-selector-tag) { color: #ff938d; }
+html[data-theme="dark"] .hljs :is(.hljs-string,.hljs-regexp,.hljs-symbol,.hljs-meta .hljs-string) { color: #abe0ff; }
+html[data-theme="dark"] .hljs :is(.hljs-comment,.hljs-quote,.hljs-doctag) { color: #abb4bf; }
+html[data-theme="dark"] .hljs :is(.hljs-number,.hljs-attr,.hljs-literal,.hljs-attribute,.hljs-meta,.hljs-variable,.hljs-selector-class) { color: #93caff; }
+html[data-theme="dark"] .hljs :is(.hljs-title,.hljs-section,.hljs-function) { color: #d9b3ff; }
+html[data-theme="dark"] .hljs :is(.hljs-name,.hljs-tag,.hljs-selector-id) { color: #8ce5a4; }
 
 * {
     box-sizing: border-box;
@@ -169,7 +233,7 @@ body {
 }
 
 .btn.primary:hover:not(:disabled) {
-    background: #2563eb;
+    background: var(--accent-hover);
 }
 
 .btn.danger {
@@ -215,46 +279,4 @@ body {
    视觉宽度要手动补、还会把侧边栏的显隐逻辑一起改乱，不值得。 */
 * {
     scrollbar-color: var(--scroll-thumb) transparent;
-}
-
-/* ===== 思考过程（reasoning_content）：灰字 + 折叠 =====
-   流式面板（App）和历史消息（ChatBubble）共用，所以放全局 */
-.reasoning {
-    align-self: stretch;
-}
-
-.reasoning-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    border: none;
-    background: none;
-    padding: 0;
-    font-size: 14px;
-    font-family: inherit;
-    color: var(--text-2);
-    cursor: pointer;
-}
-
-.reasoning-toggle:hover {
-    color:var(--text-1);
-}
-
-.reasoning-arrow {
-    display: inline-block;
-    transition: transform 0.15s ease;
-}
-
-.reasoning-arrow.open {
-    transform: rotate(90deg);   /* 折叠朝右 ▸，展开转向下 ⌄ */
-}
-
-.reasoning-body {
-    margin-top: 6px;
-    padding: 4px 6px;
-    border-left: 2px solid var(--border);
-    font-size: 14px;
-    line-height: 1.7;
-    color: var(--text-2);
-    word-break: break-word;
 }

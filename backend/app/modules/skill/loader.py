@@ -123,7 +123,7 @@ class SkillRegistry:
 
     def catalog_text(self) -> str:
         """给 system prompt 用的清单：只有 name + description。"""
-        skills = self.all()
+        skills = sorted(self.all(), key=lambda s: s.name)
         if not skills:
             return ""
         return "\n".join(f"- {s.name}：{s.description}" for s in skills)

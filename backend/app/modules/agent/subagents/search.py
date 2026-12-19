@@ -77,7 +77,7 @@ class SearchContext:
         messages = [
             {"role": "system", "content": self.prompt},
             {"role": "user", "content": question},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))},
         ]
         try:
             async with self.budget.model_call(reserve_final=True) as timeout:
@@ -169,6 +169,20 @@ def normalize(query: str) -> str:
     return "".join(query.casefold().split())
 
 
+def assessment_source(item: Source, question: str) -> dict:
+    """Use bounded excerpts for review only, preserving the original for citations."""
+    data = item.model_dump(mode="json", exclude_none=True)
+    body = item.content
+    if len(body) <= 900:
+        return data
+    from app.modules.knowledge.retrieval.retriever import tokenize
+    terms = set(tokenize(question))
+    windows = [body[i:i + 400] for i in range(260, len(body) - 220, 320)]
+    focus = max(windows, key=lambda s: sum(len(t) for t in terms if t in s.casefold()))
+    data["content"] = "…".join([body[:260], focus, body[-220:]])
+    return data
+
+
 async def assess(state: SearchState, runtime: Runtime[SearchContext]) -> dict:
     sources = state["sources"]
     queries = state["queries"]
@@ -180,7 +194,7 @@ async def assess(state: SearchState, runtime: Runtime[SearchContext]) -> dict:
         review = await ctx.ask(state["question"], {
             "stage": "assess", "queries": queries,
             "can_fetch_page": can_fetch,
-            "sources": [item.model_dump(mode="json") for item in sources],
+            "sources": [assessment_source(item, state["question"]) for item in sources],
         }, Assessment)
         if review and any(i < 1 or i > len(sources) for i in review.source_ids):
             review = None

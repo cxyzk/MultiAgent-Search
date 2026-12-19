@@ -10,6 +10,44 @@ from app.db.session import SessionLocal
 from app.modules.agent import graph, main
 from app.modules.chat.router import _active
 from app.modules.memory.evidence import recall_evidence, reference_urls
+from app.modules.memory.research import recall_research
+from app.modules.knowledge.retrieval import embedding
+
+
+async def test_semantic_recall_and_keyword_fallback(monkeypatch, db_session):
+    from app.db.models import Task, Session
+
+    db_session.add(Session(id="past", owner_id=current_user.get().id))
+    await db_session.flush()
+    for key, query in [("car", "新能源汽车"), ("other", "稻米种植"), ("private", "记住事实 地址=杭州"),
+                       ("failed", "未完成")]:
+        db_session.add(Task(id=key, query=query, session_id="past", status="error" if key == "failed" else "done"))
+        await db_session.flush()
+        db_session.add(Message(task_id=key, session_id="past", role="assistant", content="研究结论"))
+    await db_session.commit()
+    calls = []
+
+    async def vectors(texts):
+        calls.extend(texts)
+        return [[1, 0] if "汽车" in t or "EV" in t else [0, 1] for t in texts]
+
+    async def unavailable(texts):
+        raise TimeoutError
+
+    monkeypatch.setattr(embedding, "embedding_enabled", lambda: True)
+    monkeypatch.setattr(embedding, "embed", vectors)
+    token = current_task.set({"session_id": "next"})
+    try:
+        result = await recall_research(query="EV")
+        assert len(calls) == 3 and "杭州" not in str(calls) and "未完成" not in str(calls)
+        assert result["mode"] == "semantic"
+        assert [t["task_id"] for t in result["tasks"]] == ["car"]
+        monkeypatch.setattr(embedding, "embed", unavailable)
+        result = await recall_research(query="稻米种植")
+        assert result["mode"] == "keywords" and result["tasks"][0]["task_id"] == "other"
+        assert not (await recall_research(query="astronomy"))["tasks"]
+    finally:
+        current_task.reset(token)
 
 
 def test_reference_list_takes_priority_over_inline_mentions():
@@ -73,6 +111,22 @@ async def test_recall_uses_display_order_with_web_search_disabled(client, monkey
 
     token = current_task.set({"session_id": sid})
     try:
+        assert not (await recall_research())["tasks"]
+        new = current_task.set({"session_id": "new-chat"})
+        try:
+            result = (await recall_research())["tasks"][0]
+            assert result["task_id"] == first["task_id"]
+            assert result["sources"] == [
+                {"number": 1, "url": b["url"], "excerpt": b["content"]},
+                {"number": 2, "url": a["url"], "excerpt": a["content"]},
+            ]
+            other_user = current_user.set(User(id=999999))
+            try:
+                assert not (await recall_research(task_id=first["task_id"]))["tasks"]
+            finally:
+                current_user.reset(other_user)
+        finally:
+            current_task.reset(new)
         assert (await recall_evidence(query="客流"))["sources"][0]["url"] == a["url"]
         assert not (await recall_evidence(source_number=3))["sources"]
         other = current_user.set(User(id=999999))

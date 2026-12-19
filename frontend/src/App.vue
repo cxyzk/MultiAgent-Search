@@ -1,12 +1,12 @@
 <template>
-  <ChatView v-if="user" :key="user.id" :account="user" @logout="logout"/>
+  <RouterView v-if="user" :key="user.id" :account="user" @logout="logout"/>
   <LoginView v-else :checking="checking" :pending="pending" :error="error" @login="login"/>
 </template>
 
 <script setup lang="ts">
 import {ref} from 'vue'
 import {isAxiosError} from 'axios'
-import ChatView from './views/ChatView.vue'
+import router from './router'
 import LoginView from './views/LoginView.vue'
 import request from './api'
 import type {Account} from './api/auth'
@@ -20,7 +20,7 @@ let generation = 0
 function clear() {
   generation++
   user.value = null
-  history.replaceState(null, '', '/')
+  void router.replace('/')
 }
 
 async function restore() {

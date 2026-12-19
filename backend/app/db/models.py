@@ -1,6 +1,6 @@
 from sqlalchemy.dialects.postgresql import JSONB
 from datetime import datetime
-from sqlalchemy import BigInteger, DateTime, Identity, ForeignKey, Index, String, Text, LargeBinary, func
+from sqlalchemy import CheckConstraint, Integer, DateTime, Identity, ForeignKey, Index, String, Text, LargeBinary, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -10,10 +10,17 @@ class Base(DeclarativeBase):
 
 class User(Base):
     __tablename__ = "users"
-    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
-    email: Mapped[str | None] = mapped_column(String(254), unique=True)
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), nullable=False, unique=True)
+    __table_args__ = (
+        CheckConstraint(
+            "email = lower(email) AND email ~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$'",
+            name="ck_users_email_format",
+        ),
+    )
     display_name: Mapped[str] = mapped_column(String(64))
     role: Mapped[str] = mapped_column(String(16), default="user")
+    memory_enabled: Mapped[bool] = mapped_column(server_default="true")
     password_hash: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(default=False)
 
@@ -33,6 +40,16 @@ class Session(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     title: Mapped[str] = mapped_column(String(64), default='')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class UserMemory(Base):
+    __tablename__ = "user_memories"
+
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(512))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -148,6 +165,12 @@ class Chunk(Base):
 
 
 class LlmCall(Base):
+    call_id: Mapped[str | None] = mapped_column(String(32))
+    attempt: Mapped[int] = mapped_column(server_default="1")
+    status: Mapped[str] = mapped_column(String(16), server_default="success")
+    error_type: Mapped[str | None] = mapped_column(String(128))
+    http_status: Mapped[int | None]
+    usage_known: Mapped[bool | None]
     __tablename__ = "llm_calls"
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)

@@ -44,6 +44,6 @@ async def test_accounts(client, db_session):
     assert (await client.get("/api/kb/documents")).status_code == 403
     assert (await client.patch(url, json={"is_shared": True})).status_code == 403
     assert (await client.post("/api/auth/refresh")).is_success
-    assert (await client.get("/api/auth/me")).json()["id"] == str(member.id)
+    assert (await client.get("/api/auth/me")).json()["id"] == member.id
     assert (await client.post("/api/auth/logout")).is_success
     assert (await client.post("/api/auth/refresh")).status_code == 401
