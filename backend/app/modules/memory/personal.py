@@ -1,19 +1,17 @@
 """Account memories selected by the main agent from current user input."""
 import json
+import re
 from collections import OrderedDict
 from hashlib import sha256
-import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, select, update
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.context import current_task, current_user, memory_refs
 from app.core.tool_schema import tool_schema
-from app.db.models import User, UserMemory
 from app.db.session import SessionLocal
+from .repositories.personal import PersonalMemoryRepository
 from .context_builder import HistoryLoader, MESSAGE_OVERHEAD, estimate_tokens, fit_history
 
 Factory = async_sessionmaker[AsyncSession]
@@ -31,9 +29,9 @@ class MemoryChange(BaseModel):
 MEMORY_SCHEMA = tool_schema("manage_memory", "根据当前用户表达保存长期偏好、事实或项目背景，或按要求删除。", MemoryChange)
 
 
-async def memory_enabled(db, *, lock=False):
-    stmt = select(User.memory_enabled).where(User.id == current_user.get().id)
-    return await db.scalar(stmt.with_for_update() if lock else stmt)
+async def memory_enabled() -> bool:
+    async with SessionLocal() as db:
+        return await PersonalMemoryRepository(db, current_user.get().id).enabled()
 
 
 def memory_tool(query: str):
@@ -48,17 +46,16 @@ def memory_tool(query: str):
                 return {"error": "未明确要求删除"}
         elif not item.value or re.search(r"这次|本次|临时|仅限今天|仅本轮|这一次", query):
             return {"error": "缺少长期有效的内容"}
-        key = dict(owner_id=current_user.get().id, kind=item.kind, name=item.name)
         async with SessionLocal.begin() as db:
-            if not await memory_enabled(db, lock=True):
+            repo = PersonalMemoryRepository(db, current_user.get().id)
+            if not await repo.enabled(lock=True):
                 return {"error": "长期记忆已关闭"}
             if item.action == "忘记":
-                stmt = delete(UserMemory).filter_by(**key)
+                changed = await repo.remove(item.kind, item.name)
             elif item.action == "更新":
-                stmt = update(UserMemory).filter_by(**key).values(value=item.value, updated_at=func.now())
+                changed = await repo.edit(item.kind, item.name, item.value) is not None
             else:
-                stmt = insert(UserMemory).values(**key, value=item.value).on_conflict_do_nothing()
-            changed = await db.scalar(stmt.returning(UserMemory.name))
+                changed = await repo.add(item.kind, item.name, item.value)
         if not changed:
             return {"error": "同名记忆已存在，请核对后更新" if item.action == "记住" else "未找到对应记忆"}
         return {"result": f"已{item.action}{item.kind}「{item.name}」"}
@@ -98,12 +95,10 @@ async def personal_context(factory: Factory, tokens: int) -> tuple[list[dict], i
     if available <= estimate_tokens(content) + MESSAGE_OVERHEAD:
         return [], tokens
     async with factory() as db:
-        if not await memory_enabled(db):
+        repo = PersonalMemoryRepository(db, current_user.get().id)
+        if not await repo.enabled():
             return [], tokens
-        rows = await db.scalars(
-            select(UserMemory).where(UserMemory.owner_id == current_user.get().id)
-            .order_by(UserMemory.updated_at.desc(), UserMemory.kind, UserMemory.name).limit(64)
-        )
+        rows = await repo.entries(limit=64)
         used = 0
         selected = []
         for row in rows:

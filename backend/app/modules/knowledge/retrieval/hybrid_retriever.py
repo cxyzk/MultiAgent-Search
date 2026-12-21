@@ -41,11 +41,11 @@ class HybridRetriever:
         for chunk_id, score in ranked:
             item = dict(info[chunk_id])          # 复制元数据
             item["score"] = round(score, 6)
-            title = item.get("title", "")
-            if per_doc.get(title, 0) >= self._max_per_doc:
+            doc_id = item.get("document_id", item.get("title", ""))
+            if per_doc.get(doc_id, 0) >= self._max_per_doc:
                 overflow.append(item)            # 超额的先存着，不足时回填
                 continue
-            per_doc[title] = per_doc.get(title, 0) + 1
+            per_doc[doc_id] = per_doc.get(doc_id, 0) + 1
             results.append(item)
             if len(results) >= top_k:
                 return results

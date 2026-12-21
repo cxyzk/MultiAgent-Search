@@ -93,10 +93,21 @@ function formatTokens(n: number): string {
 /** 只有纯 HTML 能直接跑；vue 单文件组件跑不了，给了按钮等于骗人 */
 const RUNNABLE_LANGS = new Set(['html', 'htm', 'xhtml'])
 
+/** 超过该行数的代码块默认折叠 */
+const AUTO_COLLAPSE_LINES = 20
+
+/** 记录用户手动切换过的代码块折叠状态（key = "a-0" / "r-0"），避免流式重渲染冲掉 */
+const codeFoldOverrides = new Map<string, boolean>()
+let activeRenderScope = 'a'
+let activeCodeIndex = 0
+
 /** 生成"工具栏 + 代码体"的 HTML（由自定义 renderer 调用） */
-function buildCodeBlock(language: string, highlightedHtml: string): string {
+function buildCodeBlock(language: string, highlightedHtml: string, codeKey: string, lineCount: number): string {
   // 语言名来自模型输出，拼进 HTML 前只保留安全字符
   const label = (language || 'text').replace(/[^\w#+.-]/g, '') || 'text'
+  const isCollapsed = codeFoldOverrides.has(codeKey)
+      ? codeFoldOverrides.get(codeKey)!
+      : lineCount > AUTO_COLLAPSE_LINES
 
   // 模型常大写（```HTML），比较时统一小写
   const runButton = RUNNABLE_LANGS.has(label.toLowerCase())
@@ -107,9 +118,14 @@ function buildCodeBlock(language: string, highlightedHtml: string): string {
       : ''
 
   return (
-      `<div class="code-block">` +
+      `<div class="code-block${isCollapsed ? ' collapsed' : ''}" data-code-key="${codeKey}">` +
       `<div class="code-toolbar">` +
+      `<button type="button" class="code-toggle" aria-expanded="${!isCollapsed}" title="${isCollapsed ? '展开代码' : '折叠代码'}">` +
+      `<svg class="code-toggle-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"` +
+      ` stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<path d="M6 9l6 6 6-6"/></svg>` +
       `<span class="code-lang">${label}</span>` +
+      `</button>` +
       `<span class="code-actions">` +
       `<button type="button" class="code-btn code-copy">复制</button>` +
       runButton +
@@ -154,7 +170,21 @@ function flashButton(button: HTMLButtonElement, text: string): void {
 
 /** v-html 渲染的按钮不在 Vue 响应式里 → 事件委托统一处理 */
 async function onContentClick(event: MouseEvent): Promise<void> {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button.code-btn')
+  const target = event.target as HTMLElement
+  const toggle = target.closest<HTMLButtonElement>('button.code-toggle')
+  if (toggle) {
+    const block = toggle.closest<HTMLElement>('.code-block')
+    if (!block) return
+    const nextCollapsed = !block.classList.contains('collapsed')
+    block.classList.toggle('collapsed', nextCollapsed)
+    toggle.setAttribute('aria-expanded', String(!nextCollapsed))
+    toggle.title = nextCollapsed ? '展开代码' : '折叠代码'
+    const key = block.dataset.codeKey
+    if (key) codeFoldOverrides.set(key, nextCollapsed)
+    return
+  }
+
+  const button = target.closest<HTMLButtonElement>('button.code-btn')
   if (!button) return
 
   const block = button.closest('.code-block')
@@ -175,7 +205,11 @@ async function onContentClick(event: MouseEvent): Promise<void> {
   }
 }
 
-// Markdown 渲染管线：自定义 code 渲染（带工具栏）-> 语法高亮 -> DOMPurify 消毒
+function escapeAttr(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+// Markdown 渲染管线：自定义 code / link 渲染 -> 语法高亮 -> DOMPurify 消毒
 const streaming = computed(() => props.msg.streaming)
 const md = new Marked({
   renderer: {
@@ -195,7 +229,30 @@ const md = new Marked({
       } else {
         highlighted = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       }
-      return buildCodeBlock(language, highlighted)
+      const codeKey = `${activeRenderScope}-${activeCodeIndex++}`
+      const lineCount = text.replace(/\n$/, '').split('\n').length
+      return buildCodeBlock(language, highlighted, codeKey, lineCount)
+    },
+    link({href, title, tokens}) {
+      const label = this.parser.parseInline(tokens)
+      const safeHref = escapeAttr(href)
+      const safeTitle = title ? ` title="${escapeAttr(title)}"` : ''
+      let hostname = ''
+      let isExternal = false
+      try {
+        const url = new URL(href)
+        if (url.protocol === 'http:' || url.protocol === 'https:') {
+          isExternal = true
+          hostname = url.hostname.replace(/^www\./i, '')
+        }
+      } catch {
+        // 非 http(s) 链接保持默认行为
+      }
+      if (!isExternal) {
+        return `<a href="${safeHref}"${safeTitle}>${label}</a>`
+      }
+      const badge = hostname ? `<span class="link-source">${escapeAttr(hostname)}</span>` : ''
+      return `<a href="${safeHref}"${safeTitle} target="_blank" rel="noopener noreferrer">${label}</a>${badge}`
     },
   },
 })
@@ -221,7 +278,11 @@ md.use({
 })
 
 function renderMarkdown(text: string, breaks = false) {
-  return DOMPurify.sanitize(md.parse(text, {async: false, breaks}))
+  activeRenderScope = breaks ? 'r' : 'a'
+  activeCodeIndex = 0
+  return DOMPurify.sanitize(md.parse(text, {async: false, breaks}), {
+    ADD_ATTR: ['target', 'rel'],
+  })
 }
 
 // 每次追加正文都会替换整条消息，单独跟踪文本，避免反复解析已完成的思考过程。
@@ -361,7 +422,38 @@ const renderedHtml = computed(() => renderMarkdown(answerText.value))
 }
 
 .markdown-body :deep(a) {
-  color: var(--accent-ink);
+  color: var(--text-1);
+  text-decoration: none;
+  padding-bottom: 2px;
+  background-image: repeating-linear-gradient(
+    to right,
+    currentColor 0,
+    currentColor 2px,
+    transparent 2px,
+    transparent 4px
+  );
+  background-size: 100% 1.5px;
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.markdown-body :deep(a:hover) {
+  opacity: 0.72;
+}
+
+.markdown-body :deep(.link-source) {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  vertical-align: middle;
+  white-space: nowrap;
 }
 
 /* 代码块容器：纯白底 + 细灰边 + 圆角 */
@@ -384,6 +476,57 @@ const renderedHtml = computed(() => renderMarkdown(answerText.value))
   background: transparent;
   font-size: 12px;
   color: var(--text-2);
+}
+
+.markdown-body :deep(.code-toggle) {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  min-width: 0;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: 5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.15s, color 0.15s;
+}
+
+@media (hover: hover) {
+  .markdown-body :deep(.code-toggle:hover) {
+    background: var(--bg-hover-inset);
+    color: var(--text-1);
+  }
+}
+
+.markdown-body :deep(.code-toggle-icon) {
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.markdown-body :deep(.code-block.collapsed .code-toggle-icon) {
+  transform: rotate(-90deg);
+}
+
+.markdown-body :deep(.code-block.collapsed pre) {
+  position: relative;
+}
+
+.markdown-body :deep(.code-block.collapsed pre code) {
+  max-height: calc(10 * 1.6em + 24px);
+  overflow: hidden;
+}
+
+.markdown-body :deep(.code-block.collapsed pre::after) {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 36px;
+  background: linear-gradient(to bottom, transparent, var(--bg-inset));
+  pointer-events: none;
 }
 
 .markdown-body :deep(.code-lang) {
@@ -444,9 +587,11 @@ const renderedHtml = computed(() => renderMarkdown(answerText.value))
   /* 线是装饰，别挡住按钮的点击区域 */
   pointer-events: none;
 }
-.markdown-body :deep(.code-btn:hover) {
-  background: var(--bg-hover-inset);
-  color: var(--text-1);
+@media (hover: hover) {
+  .markdown-body :deep(.code-btn:hover) {
+    background: var(--bg-hover-inset);
+    color: var(--text-1);
+  }
 }
 .markdown-body :deep(.code-btn.done) {
   color: var(--success-text);

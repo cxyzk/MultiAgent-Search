@@ -8,7 +8,7 @@ from app.core.context import current_task, current_user
 from app.db.models import Message, User
 from app.db.session import SessionLocal
 from app.modules.agent import graph, main
-from app.modules.chat.router import _active
+from app.modules.chat.task_manager import _active
 from app.modules.memory.evidence import recall_evidence, reference_urls
 from app.modules.memory.research import recall_research
 from app.modules.knowledge.retrieval import embedding

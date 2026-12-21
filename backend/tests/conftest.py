@@ -2,6 +2,7 @@ import os
 
 # ★★★ 必须在 import app 之前执行 ★★★
 from uuid import uuid4
+os.environ["KB_BACKEND"] = "postgres"
 os.environ["JWT_SECRET"] = uuid4().hex + uuid4().hex
 
 # 2) Settings 的其余必填字段：CI 环境没有 .env，缺了会 ValidationError（import app 就炸）。
@@ -31,7 +32,8 @@ from app.main import app
 from app.db.session import engine, SessionLocal
 from app.db.models import Base, User, AuthSession
 from app.core.context import current_user
-from app.modules.auth.router import COOKIE, digest, now, TTL, issue, ACCESS_TTL
+from app.modules.auth.deps import COOKIE
+from app.modules.auth.tokens import digest, now, TTL, issue, ACCESS_TTL
 from app.modules.knowledge.retrieval.retriever import bm25_retriever
 
 # No public fallback: every connection is restricted to this run's schema.

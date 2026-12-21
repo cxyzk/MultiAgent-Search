@@ -25,4 +25,9 @@ jobs:
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m alembic upgrade head
       - run: python -m alembic check
+      - run: docker compose -f ../compose.milvus.yaml up -d --wait --wait-timeout 180
       - run: python -m pytest -q
+        env:
+          TEST_MILVUS_URI: http://127.0.0.1:19531
+      - if: always()
+        run: docker compose -f ../compose.milvus.yaml down

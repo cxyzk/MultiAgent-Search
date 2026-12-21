@@ -6,6 +6,7 @@ from openai import APIConnectionError, APITimeoutError
 import pytest
 from sqlalchemy import select
 from app.core import usage
+from app.core.context import current_task
 from app.db.models import LlmCall
 
 
@@ -57,3 +58,19 @@ async def test_no_retry_after_stream_start(db_session):
         await usage.run_recorded("main_agent", interrupted)
     row = (await db_session.scalars(select(LlmCall))).one()
     assert row.error_type == "ConnectError" and row.status == "failed"
+
+
+async def test_task_totals_keep_attempt_and_reasoning_semantics():
+    token = current_task.set({"task_id": "totals"})
+    try:
+        data = SimpleNamespace(prompt_tokens=12, completion_tokens=3, prompt_cache_hit_tokens=4,
+                               completion_tokens_details=SimpleNamespace(reasoning_tokens=1))
+        await usage.record_llm_call(agent_name="main", usage=data, latency_ms=10)
+        await usage.record_llm_call(agent_name="main", usage=data, latency_ms=7, status="failed")
+    finally:
+        current_task.reset(token)
+    assert await usage.summarize_task_usage("totals") == {
+        "calls": 1, "prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15,
+        "cache_hit_tokens": 4, "llm_latency_ms": 10, "reasoning_latency_ms": 17,
+    }
+    assert (await usage.summarize_task_usage("empty"))["calls"] == 0

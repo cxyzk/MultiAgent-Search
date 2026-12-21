@@ -2,20 +2,18 @@
 import asyncio
 import logging
 import math
+import re
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
-from sqlalchemy.orm import load_only
 
 from app.core.context import current_task, current_user, memory_refs
 from app.core.tool_schema import tool_schema
-from app.db.models import Message, Session, Task
 from app.db.session import SessionLocal
 from app.modules.knowledge.retrieval import embedding
 from app.modules.knowledge.retrieval.retriever import tokenize
-from .personal import memory_enabled
+from .repositories.personal import PersonalMemoryRepository
+from .repositories.recall import RecallRepository
 from .evidence import _key, _sources, reference_urls
-import re
 
 logger = logging.getLogger(__name__)
 
@@ -59,14 +57,9 @@ async def _rank(query, rows):
     return [row for _, row in matches], mode
 
 
-async def _result(db, row):
+async def _result(repo: RecallRepository, row):
     urls = row.reference_urls if row.reference_urls is not None else reference_urls(row.content)
-    stmt = (select(Message)
-            .options(load_only(Message.role, Message.content, Message.tool_calls, Message.tool_call_id))
-            .where(Message.session_id == row.session_id, Message.task_id == row.id,
-                   Message.id < row.answer_id, Message.role.in_(("tool", "assistant")))
-            .order_by(Message.id))
-    evidence = _sources(list(await db.scalars(stmt)))
+    evidence = _sources(await repo.evidence_before(row.session_id, row.id, row.answer_id))
     sources = []
     for i, url in enumerate((urls or [s["url"] for s in evidence.values()])[:4], 1):
         key = _key(url)
@@ -87,26 +80,11 @@ async def recall_research(query: str = "", task_id: str = "", top_k: int = 3) ->
     active = (current_task.get() or {}).get("session_id")
     if not active:
         return {"tasks": [], "note": "缺少当前会话"}
-    answer_id = (select(func.max(Message.id)).where(
-        Message.task_id == Task.id, Message.session_id == Task.session_id,
-        Message.role == "assistant", Message.tool_calls.is_(None), Message.content != "",
-    ).correlate(Task).scalar_subquery())
-    stmt = (select(Task.id, Task.session_id, Task.created_at, Task.query,
-                   Message.id.label("answer_id"), Message.content, Message.reference_urls)
-            .select_from(Task).join(Session, Session.id == Task.session_id)
-            .join(Message, Message.id == answer_id)
-            .where(Session.owner_id == current_user.get().id, Session.id != active, Task.status == "done")
-            .order_by(Task.created_at.desc(), Message.id.desc()))
-    memory_call = select(Message.id).where(
-        Message.task_id == Task.id, Message.tool_calls.contains([{"function": {"name": "manage_memory"}}])
-    ).correlate(Task).exists()
-    stmt = stmt.where(~memory_call)
-    if args.task_id:
-        stmt = stmt.where(Task.id == args.task_id)
+    owner_id = current_user.get().id
     async with SessionLocal() as db:
-        if not await memory_enabled(db):
+        if not await PersonalMemoryRepository(db, owner_id).enabled():
             return {"tasks": [], "note": "长期记忆已关闭"}
-        rows = (await db.execute(stmt.limit(47))).all()
+        rows = await RecallRepository(db, owner_id).completed_research(active, args.task_id, limit=47)
     # Never reintroduce explicit account memory commands via research recall.
     candidates = []
     for row in rows:
@@ -115,7 +93,8 @@ async def recall_research(query: str = "", task_id: str = "", top_k: int = 3) ->
             candidates.append(row)
     ranked, mode = await _rank("" if args.task_id else args.query.strip(), candidates)
     async with SessionLocal() as db:
-        tasks = [await _result(db, row) for row in ranked[:args.top_k]]
+        repo = RecallRepository(db, owner_id)
+        tasks = [await _result(repo, row) for row in ranked[:args.top_k]]
     refs = memory_refs.get()
     if refs is not None:
         for task in tasks:

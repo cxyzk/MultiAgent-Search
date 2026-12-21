@@ -96,7 +96,7 @@ async def test_two_tabs_receive_one_turn(client, monkeypatch):
 async def test_first_question_before_stream(client, mock_agent):
     import json
     from uuid import UUID, uuid4
-    from app.modules.chat.router import _active
+    from app.modules.chat.task_manager import _active
 
     assert (await client.post("/api/task", json={"query": "  "})).status_code == 422
     unknown = {"session_id": str(uuid4()), "query": "x"}
@@ -142,7 +142,7 @@ async def test_user_stop_persists_partial_answer_and_broadcasts(client, monkeypa
 
     from app.modules.agent.trace import trace_step
     from app.modules.chat import service
-    from app.modules.chat.router import _active
+    from app.modules.chat.task_manager import _active
 
     normal_agent = service.run_main_agent
     generating = asyncio.Event()
@@ -227,7 +227,7 @@ async def test_task_timeout_releases_session_and_reports_error(client, monkeypat
 
     from app.core.config import settings
     from app.modules.chat import service
-    from app.modules.chat.router import _active
+    from app.modules.chat.task_manager import _active
 
     mock = service.run_main_agent
     cancelled = asyncio.Event()

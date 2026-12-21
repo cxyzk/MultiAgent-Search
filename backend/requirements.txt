@@ -20,3 +20,5 @@ pyyaml
 
 argon2-cffi>=23.1
 PyJWT>=2.10.1,<3
+pymilvus==3.0.5
+filelock==3.32.7

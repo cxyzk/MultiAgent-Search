@@ -153,6 +153,19 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class DocumentIndex(Base):
+    """文档不可变，索引版本同时用于跨存储校验和分配切片 ID。"""
+    __tablename__ = "document_indexes"
+    version: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), unique=True)
+    state: Mapped[str] = mapped_column(String(16))
+    chunk_count: Mapped[int]
+    vector_count: Mapped[int]
+    vector_model: Mapped[str] = mapped_column(String(256))
+    vector_collection: Mapped[str] = mapped_column(String(128))
+    legacy: Mapped[bool]
+
+
 class Chunk(Base):
     __tablename__ = "chunks"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)

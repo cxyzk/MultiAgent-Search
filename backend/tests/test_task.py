@@ -8,10 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
-from app.db.models import Message, Task
+from app.db.models import Message, Session, Task
 from app.db.session import SessionLocal
-from app.modules.chat.service import SessionService, TaskRunner
+from app.modules.chat.service import SessionService, TaskRunner, TaskService
+from app.modules.chat.repositories.message import MessageRepository
 import app.modules.chat.service as ts
 
 
@@ -80,3 +82,32 @@ async def test_tool_calls_jsonb_roundtrip(db_session):
     assert await db_session.scalar(select(Message.tool_calls)) == calls
     assert await sessions.get_history("jsonb") == []
     assert await sessions.list_messages("jsonb") == []
+
+
+async def test_prepare_rolls_back_session_and_task_on_message_failure(monkeypatch, db_session):
+    # 让第三步写入违反 NOT NULL 约束，检查前两步的 flush 没有提前提交。
+    add = MessageRepository.add
+
+    def invalid_message(repo, session_id, role, content, task_id):
+        add(repo, session_id, role, None, task_id)
+
+    monkeypatch.setattr(MessageRepository, "add", invalid_message)
+    with pytest.raises(IntegrityError):
+        await TaskRunner(SessionLocal).prepare(_req("rollback"), "broken", new_session=True)
+    assert await db_session.get(Session, "rollback") is None
+    assert await db_session.get(Task, "broken") is None
+    assert await db_session.scalar(select(Message.id)) is None
+
+
+async def test_restart_only_interrupts_running_tasks(db_session):
+    runner = TaskRunner(SessionLocal)
+    await runner.prepare(_req("restart"), "finished", new_session=True)
+    svc = TaskService(db_session)
+    await svc.finish_task("finished", "done")
+    await runner.prepare(_req("restart"), "unfinished", new_session=False)
+    await svc.interrupt_running()
+    async with SessionLocal() as db:
+        tasks = TaskService(db)
+        assert await tasks.status("restart", "finished") == "done"
+        assert await tasks.status("restart", "unfinished") == "interrupted"
+        assert (await db.get(Task, "unfinished")).finished_at is not None

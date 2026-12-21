@@ -1,3 +1,7 @@
+import os
+from pathlib import Path
+from typing import Literal
+
 from pydantic import PositiveFloat, PositiveInt, SecretStr, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
@@ -28,6 +32,13 @@ class Settings(BaseSettings):
     agent_summary_timeout: PositiveFloat = 12
     agent_tool_reserve_tokens: PositiveInt = 12000
     agent_answer_reserve_tokens: PositiveInt = 4000
+
+    kb_backend: Literal["postgres", "milvus"] = "postgres"
+    milvus_uri: str = "http://127.0.0.1:19531"
+    milvus_text_collection: str = "kb_text_v1"
+    milvus_vector_collection: str = "kb_bge_m3_v1"
+    embedding_dim: PositiveInt = 1024
+    kb_data_dir: Path = Path(os.getenv("LOCALAPPDATA", Path.home() / ".local/share")) / "MultiAgent-Search" / "knowledge"
 
     embedding_base_url: str = ""
     embedding_api_key: str = ""

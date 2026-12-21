@@ -80,15 +80,19 @@ function closeDialog() {
   if (panel.value instanceof HTMLDialogElement) panel.value.close()
 }
 
+let stickToBottom = true
+
 function toggle() {
   if (!open.value && (props.msg.hasTrace || props.trace?.failed)) load()
   expanded.value = false
+  stickToBottom = true
   open.value = !open.value
   if (!props.mobile) emit('resizeThinking')
 }
 
 function toggleHeight() {
   expanded.value = !expanded.value
+  if (!expanded.value) stickToBottom = true
   emit('resizeThinking')
 }
 
@@ -97,13 +101,27 @@ watch(panel, el => {
 }, {flush: 'post'})
 
 watch([body, content], ([viewport, flow], _, cleanup) => {
-  if (!viewport || !flow || props.mobile) return
-  const observer = new ResizeObserver(() => {
-    overflows.value = viewport.scrollHeight > viewport.clientHeight + 1
-  })
+  if (!viewport || !flow) return
+  const onScroll = () => {
+    stickToBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 24
+  }
+  const syncOverflowAndScroll = () => {
+    if (!props.mobile) {
+      overflows.value = viewport.scrollHeight > viewport.clientHeight + 1
+    }
+    if (props.msg.streaming && stickToBottom && !expanded.value) {
+      viewport.scrollTop = viewport.scrollHeight
+    }
+  }
+  viewport.addEventListener('scroll', onScroll, {passive: true})
+  const observer = new ResizeObserver(syncOverflowAndScroll)
   observer.observe(viewport)
   observer.observe(flow)
-  cleanup(() => observer.disconnect())
+  syncOverflowAndScroll()
+  cleanup(() => {
+    viewport.removeEventListener('scroll', onScroll)
+    observer.disconnect()
+  })
 }, {flush: 'post'})
 
 let swipeY: number | undefined

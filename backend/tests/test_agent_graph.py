@@ -219,6 +219,32 @@ async def test_parallel_trace_finishes_before_sibling_without_reordering_tool_me
     assert trace[3]["step_id"] == trace[0]["step_id"]
 
 
+async def test_child_model_timeout_returns_tool_error_to_parent(monkeypatch):
+    trace = []
+
+    async def record(event):
+        trace.append(event)
+
+    async def model(messages, tools, on_token, agent_name, **kwargs):
+        if agent_name == "weather_agent":
+            await asyncio.Event().wait()
+        if messages[-1]["role"] == "user":
+            return tool_response("weather_agent", {"query": "杭州天气"})
+        assert messages[-1]["role"] == "tool"
+        assert json.loads(messages[-1]["content"]) == {"error": "模型响应超时：长时间未收到数据"}
+        return "天气暂不可用", [], {"role": "assistant", "content": "天气暂不可用"}
+
+    monkeypatch.setattr(graph.settings, "agent_model_timeout", 0.05)
+    monkeypatch.setattr(graph, "_call_model", model)
+    token = trace_sink.set(record)
+    try:
+        assert await asyncio.wait_for(run_main_agent("杭州天气"), timeout=2) == "天气暂不可用"
+    finally:
+        trace_sink.reset(token)
+    assert trace[-1]["step"] == "weather_agent"
+    assert trace[-1]["status"] == "timeout"
+
+
 async def test_model_timeout_cancels_call_and_resets_budget(monkeypatch):
     cancelled = asyncio.Event()
 

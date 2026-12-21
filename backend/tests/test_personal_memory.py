@@ -6,7 +6,7 @@ import pytest
 from app.core.context import current_user
 from app.db.models import User
 from app.modules.agent import graph
-from app.modules.chat.router import _active
+from app.modules.chat.task_manager import _active
 from app.modules.memory.personal import memory_tool, personal_context
 from app.db.session import SessionLocal
 
@@ -51,7 +51,7 @@ async def test_change_and_forget():
 
 async def test_manage_and_replay(client, monkeypatch):
     from app.modules.agent import graph
-    from app.modules.chat.router import _active
+    from app.modules.chat.task_manager import _active
 
     async def answer(*args, **kwargs):
         return "你好", [], {"role": "assistant", "content": "你好"}

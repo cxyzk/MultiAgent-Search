@@ -4,7 +4,6 @@ from datetime import datetime
 from app.core.config import settings
 from app.core.tool_schema import tool_schema
 from app.modules.memory.context_builder import HistoryLoader, fit_history, history_budget
-from app.db.session import SessionLocal
 from app.modules.memory.personal import memory_enabled, MEMORY_SCHEMA, memory_tool
 from app.modules.memory.research import RECALL_RESEARCH_SCHEMA, recall_research
 from app.modules.memory.evidence import RECALL_EVIDENCE_SCHEMA, recall_evidence
@@ -44,10 +43,7 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
 
     tools = [KB_SEARCH_TOOL_SCHEMA, WEATHER_AGENT_SCHEMA]
     tool_map = {"kb_search": kb_search, "weather_agent": run_weather_agent}
-    enabled = False
-    if history_loader:
-        async with SessionLocal() as db:
-            enabled = await memory_enabled(db)
+    enabled = await memory_enabled() if history_loader else False
     if history_loader:
         tools.append(RECALL_EVIDENCE_SCHEMA)
         tool_map["recall_evidence"] = recall_evidence
@@ -112,5 +108,3 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
         on_reasoning=on_reasoning,
         delegating_tools=frozenset({"search_agent", "weather_agent"}),
     )
-
-

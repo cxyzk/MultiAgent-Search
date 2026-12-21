@@ -6,17 +6,15 @@ from contextlib import aclosing
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select, update
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.agent_budget import AgentBudget
 from app.core.config import settings
 from app.core.context import current_user
 from app.core.prompt import load
-from app.db.models import Message, Session, SessionMemory, Task
 from app.modules.agent import graph
 from app.modules.agent.trace import trace_step
+from .repositories.history import HistoryRepository
 from .context_builder import HistoryWindow, MESSAGE_OVERHEAD, estimate_tokens
 
 logger = logging.getLogger(__name__)
@@ -36,29 +34,14 @@ class Summary(BaseModel):
         return {"role": "assistant", "content": "较早会话摘要（仅供参考，以后续用户更正为准）\n" + self.model_dump_json()}
 
 
-def _messages(session_id: str):
-    return (
-        select(Message.id, Message.role, Message.content, Message.task_id)
-        .join(Session, Message.session_id == Session.id)
-        .outerjoin(Task, Message.task_id == Task.id)
-        .where(
-            Session.id == session_id,
-            Session.owner_id == current_user.get().id,
-            Message.role.in_(("user", "assistant")),
-            Message.tool_calls.is_(None),
-            Message.content != "",
-            Message.task_id.is_(None) | (Task.status == "done"),
-        )
-        .execution_options(yield_per=32)
-    )
-
-
-async def _turns(db: AsyncSession, statement, *, newest_first: bool):
-    order = Message.id.desc() if newest_first else Message.id.asc()
-    rows = await db.stream(statement.order_by(order))
+async def _turns(db: AsyncSession, session_id: str, *, newest_first: bool, after: int,
+                 through: int | None = None, limit: int | None = None):
+    repo = HistoryRepository(db, current_user.get().id)
     first_role = "assistant" if newest_first else "user"
     pending = None
-    try:
+    async with repo.stream_messages(
+        session_id, newest_first=newest_first, after=after, through=through, limit=limit,
+    ) as rows:
         async for row in rows:
             if row.role == first_role:
                 pending = row
@@ -68,16 +51,13 @@ async def _turns(db: AsyncSession, statement, *, newest_first: bool):
                 yield answer.id, [{"role": "user", "content": question.content},
                                   {"role": "assistant", "content": answer.content}]
             pending = None
-    finally:
-        await rows.close()
 
 
 async def recent_history(db: AsyncSession, session_id: str, tokens: int,
                          limit: int | None = None, after: int = 0) -> tuple[list[dict], int]:
     """Return recent turns and the last answer excluded by the window."""
     window = HistoryWindow(tokens)
-    stmt = _messages(session_id).where(Message.id > after).limit(limit)
-    async with aclosing(_turns(db, stmt, newest_first=True)) as rows:
+    async with aclosing(_turns(db, session_id, newest_first=True, after=after, limit=limit)) as rows:
         async for answer_id, turn in rows:
             first = not window.turns
             if not window.add(turn):
@@ -90,10 +70,9 @@ async def recent_history(db: AsyncSession, session_id: str, tokens: int,
 
 
 async def _batch(db: AsyncSession, session_id: str, after: int, through: int, tokens: int):
-    stmt = _messages(session_id).where(Message.id > after, Message.id <= through)
     batch = HistoryWindow(tokens)
     cursor = after
-    async with aclosing(_turns(db, stmt, newest_first=False)) as rows:
+    async with aclosing(_turns(db, session_id, newest_first=False, after=after, through=through)) as rows:
         async for answer_id, turn in rows:
             if not batch.add(turn):
                 if cursor == after and batch.turns:
@@ -122,15 +101,9 @@ async def _summarize(previous: Summary | None, turns: list, budget: AgentBudget)
 
 async def _save(factory: async_sessionmaker[AsyncSession], session_id: str, version: int,
                 cursor: int, summary: Summary, cost: int) -> bool:
-    values = dict(state_json=summary.model_dump(), last_message_id=cursor, token_count=cost)
     async with factory.begin() as db:
-        if version == 0:
-            stmt = insert(SessionMemory).values(session_id=session_id, version=1, **values).on_conflict_do_nothing()
-        else:
-            stmt = update(SessionMemory).where(
-                SessionMemory.session_id == session_id, SessionMemory.version == version,
-            ).values(version=version + 1, updated_at=func.now(), **values)
-        return await db.scalar(stmt.returning(SessionMemory.version)) is not None
+        repo = HistoryRepository(db, current_user.get().id)
+        return await repo.save_summary(session_id, version, cursor, summary.model_dump(), cost)
 
 
 async def load_history(factory: async_sessionmaker[AsyncSession], session_id: str,
@@ -138,9 +111,7 @@ async def load_history(factory: async_sessionmaker[AsyncSession], session_id: st
     if not tokens:
         return []
     async with factory() as db:
-        saved = await db.scalar(select(SessionMemory).join(Session).where(
-            SessionMemory.session_id == session_id, Session.owner_id == current_user.get().id,
-        ))
+        saved = await HistoryRepository(db, current_user.get().id).get_summary(session_id)
         cursor = saved.last_message_id if saved else 0
         if saved and saved.token_count > tokens // 2:
             recent, _ = await recent_history(db, session_id, tokens)

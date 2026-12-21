@@ -1,7 +1,7 @@
-"""对话模块：任务提交、流式推送、会话与消息的读写。
+"""会话与后台任务。
 
-一次对话涉及的三个东西都在这里：
-- router / session_router  HTTP 层（/task、/events、/session）
-- task_service            后台编排（TaskRunner 跑 agent 循环）
-- sse                    进程级单例，维护 session_id → 连接队列集合
+router / session_router 接收 HTTP 请求，task_manager 调度进程内的任务。
+service.TaskRunner 编排 Agent 并控制各阶段的短事务。
+session_service 和 task_service 处理请求级操作，repositories 封装数据访问。
+sse 维护进程内的会话订阅队列。
 """

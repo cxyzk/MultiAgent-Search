@@ -6,12 +6,10 @@ from uuid import uuid4
 import httpx
 from openai import APIConnectionError, APITimeoutError
 
-from sqlalchemy import func, select
-
 from app.core.config import settings
 from app.core.context import current_task, current_user
-from app.db.models import LlmCall
 from app.db.session import SessionLocal
+from .usage_repository import UsageRepository
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +31,8 @@ async def record_llm_call(*, agent_name: str, usage, latency_ms: int, call_id=No
         if details is not None:
             reasoning_tokens = int(getattr(details, "reasoning_tokens", 0) or 0)
 
-        async with SessionLocal() as db:
-            db.add(LlmCall(
+        async with SessionLocal.begin() as db:
+            UsageRepository(db).add(
                 owner_id=current_user.get().id,
                 session_id=ctx.get("session_id"),
                 task_id=ctx.get("task_id"),
@@ -49,8 +47,7 @@ async def record_llm_call(*, agent_name: str, usage, latency_ms: int, call_id=No
                 cache_hit_tokens=cache_hit_tokens,
                 reasoning_tokens=reasoning_tokens,
                 latency_ms=latency_ms,
-            ))
-            await db.commit()
+            )
 
         if error is not None:
             return
@@ -66,22 +63,8 @@ async def record_llm_call(*, agent_name: str, usage, latency_ms: int, call_id=No
 async def summarize_task_usage(task_id: str) -> dict:
     """按任务汇总（给 result 事件用）"""
     async with SessionLocal() as db:
-        row = (await db.execute(
-            select(
-                func.count(LlmCall.id),
-                func.coalesce(func.sum(LlmCall.prompt_tokens), 0),
-                func.coalesce(func.sum(LlmCall.completion_tokens), 0),
-                func.coalesce(func.sum(LlmCall.cache_hit_tokens), 0),
-                func.coalesce(func.sum(LlmCall.latency_ms), 0),
-            ).where(LlmCall.task_id == task_id, LlmCall.status == "success")
-        )).one()
-        # 只统计"有思考"的调用耗时：前端"已思考（用时 N 秒）"用它，不含工具等待
-        reasoning_latency_ms = (await db.execute(
-            select(func.coalesce(func.sum(LlmCall.latency_ms), 0))
-            .where(LlmCall.task_id == task_id, LlmCall.reasoning_tokens > 0)
-        )).scalar_one()
-
-    calls, prompt_tokens, completion_tokens, cache_hit_tokens, latency_ms = row
+        totals = await UsageRepository(db).totals(task_id)
+    calls, prompt_tokens, completion_tokens, cache_hit_tokens, latency_ms, reasoning_latency_ms = totals
     return {
         "calls": calls,
         "prompt_tokens": prompt_tokens,

@@ -18,10 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from app.modules.knowledge.retrieval.embedding_retriever import embedding_retriever
-from app.modules.knowledge.retrieval.hybrid_retriever import HybridRetriever
-from app.modules.knowledge.retrieval.reranked_retriever import RerankedRetriever
-from app.modules.knowledge.retrieval.retriever import bm25_retriever
+from app.modules.knowledge.retrieval.factory import build_retriever
 
 CASES_PATH = Path(__file__).resolve().parent / "retrieval_cases.yml"
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
@@ -30,15 +27,10 @@ DEFAULT_MODES = ["bm25", "bm25+rerank", "embedding", "hybrid"]
 
 
 def build(modes: list[str]) -> dict:
-    hybrid = lambda: HybridRetriever(bm25_retriever, embedding_retriever)
-    all_modes = {
-        "bm25": bm25_retriever,
-        "embedding": embedding_retriever,
-        "hybrid": hybrid(),
-        "bm25+rerank": RerankedRetriever(bm25_retriever),
-        "hybrid+rerank": RerankedRetriever(hybrid()),
+    return {
+        mode: build_retriever(mode.split("+")[0], shared_only=False, rerank=mode.endswith("+rerank"))
+        for mode in modes
     }
-    return {m: all_modes[m] for m in modes}
 
 
 async def eval_mode(name: str, retriever, cases: list[dict]) -> list[dict]:

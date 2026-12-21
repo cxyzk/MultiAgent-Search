@@ -1,9 +1,8 @@
 """向量检索器：内存矩阵 + 余弦相似度（暴力全量，小规模下比 ANN 更准且够快）。"""
 import numpy as np
-from sqlalchemy import select
 
-from app.db.models import Chunk, Document
 from app.db.session import SessionLocal
+from ..repository import KBRepository
 from .embedding import embed
 
 MIN_SIM = 0.3   # 余弦低于该值视为不相关；bge-m3 的经验起点，可按语料调
@@ -21,13 +20,7 @@ class EmbeddingRetriever:
 
     async def _rebuild(self) -> None:
         async with SessionLocal() as db:
-            rows = (await db.execute(
-                select(Chunk.id, Chunk.document_id, Chunk.content,
-                       Document.title, Chunk.embedding)
-                .join(Document, Document.id == Chunk.document_id)
-                .where(Document.is_shared if self.shared_only else True)
-                .where(Chunk.embedding.is_not(None))
-            )).all()
+            rows = await KBRepository(db).list_vector_chunks(shared_only=self.shared_only)
 
         vecs: list[np.ndarray] = []
         self._chunks = []

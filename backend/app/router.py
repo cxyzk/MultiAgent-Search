@@ -4,7 +4,9 @@
 新增模块时来这儿加一行 include_router 就行。
 """
 from fastapi import APIRouter, Depends
-from app.modules.auth.router import router as auth_router, check_write, require_admin, check_session, require_user
+from app.modules.auth.router import router as auth_router
+from app.modules.auth.deps import check_write, require_admin, require_user
+from app.modules.chat.deps import check_session
 
 from app.modules.chat.router import router as chat_router
 from app.modules.chat.session_router import router as session_router

@@ -4,46 +4,30 @@
 """
 import asyncio
 
-import numpy as np
-from sqlalchemy import select
-
-from app.db.models import Chunk, Document
-from app.db.session import SessionLocal
-from app.modules.knowledge.retrieval.embedding import embed, embedding_enabled
-
-BATCH = 16
+from app.db.milvus import milvus
+from app.db.session import SessionLocal, engine
+from app.modules.knowledge.retrieval.embedding import embedding_enabled
+from app.modules.knowledge.service import reindex_embeddings
 
 
 async def main() -> None:
     if not embedding_enabled():
         raise SystemExit("未配置 EMBEDDING_API_KEY，无法重建向量索引")
 
-    async with SessionLocal() as db:
-        rows = (await db.execute(
-            select(Chunk.id, Chunk.content, Document.title)
-            .join(Document, Document.id == Chunk.document_id)
-            .where(Chunk.embedding.is_(None))
-            .order_by(Chunk.id)
-        )).all()
-
-        if not rows:
-            print("没有需要重建的 chunk")
-            return
-        print(f"待重建 {len(rows)} 个 chunk ...")
-
-        for i in range(0, len(rows), BATCH):
-            batch = rows[i:i + BATCH]
-            texts = [f"{title}\n{content}" for _, content, title in batch]
-            vecs = await embed(texts)
-            for (cid, _, _), vec in zip(batch, vecs):
-                blob = np.asarray(vec, dtype=np.float32).tobytes()
-                await db.execute(
-                    Chunk.__table__.update().where(Chunk.id == cid).values(embedding=blob)
-                )
-            await db.commit()
-            print(f"  {min(i + BATCH, len(rows))}/{len(rows)}")
-
-    print("完成")
+    try:
+        async for done, total in reindex_embeddings(SessionLocal):
+            if not total:
+                print("没有需要重建的 chunk")
+                return
+            if not done:
+                print(f"待重建 {total} 个 chunk ...")
+            else:
+                print(f"  {done}/{total}")
+        print("完成")
+    finally:
+        await milvus.close()
+        await engine.dispose()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

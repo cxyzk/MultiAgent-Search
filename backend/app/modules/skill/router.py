@@ -2,8 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.core.config import settings
-from .loader import skill_registry
+from . import service
 from .schemas import CapabilitiesResponse
 
 router = APIRouter()
@@ -15,10 +14,4 @@ async def capabilities():
 
     - skills：已加载的技能包（只给 name / description，正文要点开 load_skill 才有）
     """
-    return {
-        "skills": {
-            "enabled": settings.skill_enabled,
-            "dir": str(skill_registry.dir),
-            "items": [s.to_dict() for s in skill_registry.all()],
-        }
-    }
+    return service.capabilities()

@@ -1,107 +1,149 @@
-"""知识库业务：文档入库（切分 + 向量化 + 落库）、列表、删除。
-
-构造时注入本请求的 AsyncSession，方法内统一用 self.db；事务节奏保持不变
-（add_document 里 flush → 加 chunks → commit 的顺序不能拆）。
-"""
+"""知识库业务流程，负责文档处理、事务边界和索引失效。"""
+import asyncio
 import logging
+import os
 import uuid
+from collections.abc import AsyncIterator
 
 import numpy as np
-from sqlalchemy import select, func
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.models import Document, Chunk
-from app.core.context import current_user, admin_scope
+from app.core.config import settings
+from app.core.context import admin_scope, current_user
+from app.db.session import transaction
 from .chunker import split_text
+from .extract import extract_text
+from .repository import KBRepository
+from .indexing import IndexService, InvalidDocument
 from .retrieval.embedding import embed, embedding_enabled
 from .retrieval.embedding_retriever import embedding_retriever
+from .retrieval.factory import get_retriever
 from .retrieval.retriever import bm25_retriever
 
 logger = logging.getLogger(__name__)
 
 
+def _invalidate_indexes() -> None:
+    bm25_retriever.mark_dirty()
+    embedding_retriever.mark_dirty()
+
+
 class KBService:
-    def __init__(self, db: AsyncSession):
+    def __init__(self, db: AsyncSession, repo: KBRepository | None = None):
         self.db = db
+        self.index = IndexService(db) if settings.kb_backend == "milvus" else None
+        self.repo = repo if repo is not None else KBRepository(db)
 
-    async def add_document(self, title: str, content: str,
-                           source: str | None = None) -> dict:
-        """切分并入库，返回 {id, title, chunks}"""
+    async def add_file(self, name: str, raw: bytes, title: str | None = None) -> dict:
+        try:
+            text = await asyncio.to_thread(extract_text, name, raw)
+        except ValueError as exc:
+            raise InvalidDocument(str(exc)) from exc
+        except Exception as exc:
+            raise InvalidDocument(f"文件解析失败：{type(exc).__name__}: {exc}") from exc
+        doc_title = title or os.path.splitext(os.path.basename(name))[0]
+        return await self.add_document(doc_title, text, source=name, raw=raw)
+
+    async def add_document(self, title: str, content: str, source: str | None = None, *,
+                           raw: bytes | None = None) -> dict:
+        if not content.strip():
+            raise InvalidDocument("内容为空")
+
+        owner_id = current_user.get().id
         doc_id = uuid.uuid4().hex
-        self.db.add(Document(owner_id=current_user.get().id, id=doc_id, title=title, source=source))
-        #确定插入顺序的正确性
-        await self.db.flush()
         pieces = split_text(content)
+        if self.index:
+            await self.index.upload(doc_id, owner_id, title, source, raw if raw is not None else content.encode(), pieces)
+            return {"id": doc_id, "title": title, "chunks": len(pieces)}
 
-        # 向量化：配了 embedding key 才做；失败降级为纯 BM25，不阻塞入库
+        # 先完成外部调用和向量编码，避免在等待模型期间占用写事务。
         vectors: list[list[float]] = []
         if embedding_enabled():
             try:
-                # 文本构造与重建脚本保持一致：标题 + 正文
                 vectors = await embed([f"{title}\n{piece}" for piece in pieces])
-            except Exception as e:
-                logger.warning("embedding 失败，降级为纯 BM25: %s", e)
+            except Exception as exc:
+                logger.warning("embedding 失败，降级为纯 BM25: %s", exc)
+        chunks = [
+            (piece, np.asarray(vectors[seq], dtype=np.float32).tobytes() if vectors else None)
+            for seq, piece in enumerate(pieces)
+        ]
 
-        for seq, piece in enumerate(pieces):
-            blob = (np.asarray(vectors[seq], dtype=np.float32).tobytes()
-                    if vectors else None)
-            self.db.add(Chunk(document_id=doc_id, seq=seq, content=piece, embedding=blob))
-
-        await self.db.commit()
-        bm25_retriever.mark_dirty()          # ★ 通知检索器：索引该重建了
-        embedding_retriever.mark_dirty()     # ★ 向量索引也一起重建
+        async with transaction(self.db):
+            await self.repo.add_document(
+                document_id=doc_id, owner_id=owner_id, title=title, source=source, chunks=chunks,
+            )
+        _invalidate_indexes()
         return {"id": doc_id, "title": title, "chunks": len(pieces)}
 
     async def get_document(self, document_id: str) -> dict | None:
-        """文档详情 + 全部 chunk（用于查看切分效果）"""
-        doc = await self.db.get(Document, document_id)
+        if self.index:
+            async with transaction(self.db):
+                result = await self.index.catalog.find(document_id)
+            if not result or result[1].state != "ready":
+                return None
+            doc, index = result
+            records = await self.index.chunks.read(index)
+            return {
+                "id": doc.id, "title": doc.title, "source": doc.source, "created_at": doc.created_at,
+                "chunks": [{"seq": row["seq"], "content": row["content"]} for row in records],
+            }
+        doc = await self.repo.get_document(document_id)
         if doc is None:
             return None
-        rows = (await self.db.execute(
-            select(Chunk.seq, Chunk.content)
-            .where(Chunk.document_id == document_id)
-            .order_by(Chunk.seq)
-        )).all()
+        rows = await self.repo.list_chunks(document_id)
         return {
             "id": doc.id, "title": doc.title, "source": doc.source,
             "created_at": doc.created_at,
-            "chunks": [{"seq": s, "content": c} for s, c in rows],
+            "chunks": [{"seq": seq, "content": content} for seq, content in rows],
         }
 
     async def list_titles(self, limit: int = 50) -> list[str]:
-        """文档标题清单：喂给主 agent 判断"这个问题属不属于知识库的主题"。"""
-        rows = (await self.db.execute(
-            select(Document.title).where(True if admin_scope() else Document.is_shared)
-            .order_by(Document.created_at.desc(), Document.id).limit(limit)
-        )).scalars().all()
-        return list(rows)
+        """主 Agent 只接收当前用户可检索的文档标题。"""
+        if self.index:
+            return await self.index.catalog.titles(shared_only=not admin_scope(), limit=limit)
+        return await self.repo.list_titles(shared_only=not admin_scope(), limit=limit)
 
     async def list_documents(self) -> list[dict]:
-        chunk_count = (
-            select(func.count(Chunk.id))
-            .where(Chunk.document_id == Document.id)
-            .correlate(Document)
-            .scalar_subquery()
-        )
-        stmt = (select(Document.id, Document.title, Document.source,
-                       Document.created_at, Document.is_shared, chunk_count)
-                .order_by(Document.created_at.desc()))
-        rows = (await self.db.execute(stmt)).all()
-        return [{"id": i, "title": t, "source": s, "created_at": c, "is_shared": shared, "chunk_count": n}
-                for i, t, s, c, shared, n in rows]
+        if self.index:
+            return [dict(row) for row in await self.index.catalog.documents()]
+        return [dict(row) for row in await self.repo.list_documents()]
 
     async def delete_document(self, document_id: str) -> None:
-        row = await self.db.get(Document, document_id)
-        if row is not None:
-            await self.db.delete(row)             # chunks 靠 CASCADE 一并清掉
-            await self.db.commit()
-            bm25_retriever.mark_dirty()
-            embedding_retriever.mark_dirty()
+        if self.index:
+            return await self.index.delete(document_id)
+        async with transaction(self.db):
+            deleted = await self.repo.delete_document(document_id)
+        if deleted:
+            _invalidate_indexes()
 
     async def share(self, document_id: str, shared: bool) -> bool:
-        row = await self.db.get(Document, document_id)
-        if not row:
-            return False
-        row.is_shared = shared
-        await self.db.commit()
-        return True
+        async with transaction(self.db):
+            if self.index:
+                return await self.index.catalog.share(document_id, shared)
+            return await self.repo.set_shared(document_id, shared)
+
+    async def search(self, query: str, top_k: int) -> dict:
+        hits = await get_retriever().search(query, top_k)
+        return {"query": query, "hits": hits}
+
+
+async def reindex_embeddings(factory: async_sessionmaker[AsyncSession],
+                             batch_size: int = 16) -> AsyncIterator[tuple[int, int]]:
+    """补齐缺少的向量。按批提交进度，模型调用期间不占用连接。"""
+    if settings.kb_backend == "milvus":
+        async with factory() as db:
+            async for step in IndexService(db).reindex(batch_size):
+                yield step
+        return
+    async with factory() as db:
+        rows = await KBRepository(db).missing_embeddings()
+    yield 0, len(rows)
+    for i in range(0, len(rows), batch_size):
+        batch = rows[i:i + batch_size]
+        vectors = await embed([f"{title}\n{content}" for _, content, title in batch])
+        async with factory.begin() as db:
+            repo = KBRepository(db)
+            for (chunk_id, _, _), vector in zip(batch, vectors, strict=True):
+                await repo.set_embedding(chunk_id, np.asarray(vector, dtype=np.float32).tobytes())
+        embedding_retriever.mark_dirty()
+        yield i + len(batch), len(rows)

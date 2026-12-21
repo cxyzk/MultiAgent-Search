@@ -1234,8 +1234,8 @@ watch(() => route.path, () => {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--avatar-bg);
+  color: var(--avatar-text);
   font-size: 14px;
   font-weight: 400;
   line-height: 1;
@@ -1621,8 +1621,9 @@ watch(() => route.path, () => {
 
 .session-item.active {
   background: var(--accent-wash-active);
-  /* 选中项：蓝字 + 浅蓝底 */
-  color: var(--accent-brand);
+  /* 选中项：Claude 风格暖灰底 + 深色文字 */
+  color: var(--text-1);
+  font-weight: 500;
   border-radius: 13px;
 }
 

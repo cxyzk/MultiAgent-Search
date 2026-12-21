@@ -1,14 +1,13 @@
-"""检索器：可插拔接口 + BM25 实现（纯 Python，中文分词用 jieba）。
-
-v2 可加 EmbeddingRetriever（接入第三方 embedding 服务）——接口不变。
-"""
-from typing import Protocol, runtime_checkable
-import re,math
-import jieba
-from app.db.models import Chunk, Document
-from app.db.session import SessionLocal
-from sqlalchemy import select
+"""检索器接口与 BM25 实现，中文分词使用 jieba。"""
+import math
+import re
 from collections import Counter
+from typing import Protocol, runtime_checkable
+
+import jieba
+
+from app.db.session import SessionLocal
+from ..repository import KBRepository
 
 
 @runtime_checkable
@@ -39,31 +38,15 @@ def tokenize(text: str) -> list[str]:
             tokens.extend(w for w in jieba.lcut(seg) if w not in _STOPWORDS)
     return tokens
 
-class BM25Retriever:
-    """索引常驻内存；文档变更后 mark_dirty，下次检索时懒重建。"""
+
+class BM25Scorer:
+    """对给定候选集合计算统一的词频与文档频率。"""
 
     K1 = 1.5
     B = 0.75
     TITLE_WEIGHT = 3      # 标题 token 重复计入的份数：标题命中的片段更可能正是要的
 
-    def __init__(self, *, shared_only=False) -> None:
-        self.shared_only = shared_only
-        self._chunks: list[dict] = []
-        self._df: Counter[str] = Counter()
-        self._avg_len = 0.0
-        self._dirty = True
-
-    def mark_dirty(self) -> None:
-        """入库 / 删除文档后调用"""
-        self._dirty = True
-
-    async def _rebuild(self) -> None:
-        async with SessionLocal() as db:
-            rows = (await db.execute(
-                select(Chunk.id, Chunk.document_id, Chunk.content, Document.title)
-                .join(Document, Document.id == Chunk.document_id)
-                .where(Document.is_shared if self.shared_only else True)
-            )).all()
+    def __init__(self, rows):
         self._chunks = []
         self._df = Counter()
         total_len = 0
@@ -81,15 +64,12 @@ class BM25Retriever:
                 "content": content, "tf": tf, "length": len(tokens),
             })
         self._avg_len = total_len / len(self._chunks) if self._chunks else 0.0
-        self._dirty = False
 
-    async def search(self, query: str, top_k: int = 5) -> list[dict]:
-        if self._dirty:
-            await self._rebuild()
+    def rank(self, query: str, top_k: int, *, corpus_size: int = 0) -> list[dict]:
         if not self._chunks:
             return []
         q_terms = tokenize(query)
-        n = len(self._chunks)
+        n = max(corpus_size, len(self._chunks))
         scored: list[tuple[float, dict]] = []
         for ch in self._chunks:
             score = 0.0
@@ -111,8 +91,22 @@ class BM25Retriever:
         ]
 
 
+class BM25Retriever:
+    """旧 PostgreSQL 后端的全量内存索引。"""
+
+    def __init__(self, *, shared_only=False):
+        self.shared_only = shared_only
+        self._scorer = None
+
+    def mark_dirty(self):
+        self._scorer = None
+
+    async def search(self, query: str, top_k: int = 5):
+        if self._scorer is None:
+            async with SessionLocal() as db:
+                rows = await KBRepository(db).list_bm25_chunks(shared_only=self.shared_only)
+            self._scorer = BM25Scorer(rows)
+        return self._scorer.rank(query, top_k)
+
+
 bm25_retriever = BM25Retriever()
-
-
-
-

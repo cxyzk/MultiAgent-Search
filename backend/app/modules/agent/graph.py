@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 
-from app.core.agent_budget import AgentBudget, ModelBudgetExceeded, current_budget
+from app.core.agent_budget import AgentBudget, ModelBudgetExceeded, ModelCallTimeout, current_budget
 from app.core.config import settings
 from app.core.llm import get_llm_client
 from app.core.usage import run_recorded

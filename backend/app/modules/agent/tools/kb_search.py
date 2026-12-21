@@ -2,6 +2,7 @@
 import asyncio
 
 from app.core.config import settings
+from app.db.milvus import IndexUnavailable
 from app.modules.knowledge.retrieval.factory import get_retriever
 from app.modules.knowledge.retrieval.query_rewrite import rewrite_query
 from app.core.tool_schema import tool_schema
@@ -25,7 +26,10 @@ async def kb_search(query: str, top_k: int = 5) -> dict:
         queries = await rewrite_query(query)
 
     # ② 多路并发检索，按 chunk_id 去重（同一个片段保留最高分）
-    batches = await asyncio.gather(*(retriever.search(q, top_k) for q in queries))
+    try:
+        batches = await asyncio.gather(*(retriever.search(q, top_k) for q in queries))
+    except IndexUnavailable:
+        return {"error": "知识库索引暂时不可用，未能检索本地资料", "results": []}
     merged: dict[int, dict] = {}
     for batch in batches:
         for hit in batch:

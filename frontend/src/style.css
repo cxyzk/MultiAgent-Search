@@ -35,7 +35,9 @@
     --accent-brand:         #3964FE;                 /* 选中/激活态文字：会话标题、标签、开关 */
     --accent-wash:          #edf3fe;                 /* 用户气泡、标签选中底 */
     --accent-wash-faint:    #eff6ff;                 /* 开关激活、拖拽悬停：最淡一档 */
-    --accent-wash-active:   #E4EDFD;                 /* 侧栏当前会话选中底 */
+    --accent-wash-active:   #e3e3e3;                 /* 侧栏当前会话选中底（参考 Claude 中性灰） */
+    --avatar-bg:            #c96442;                 /* 账号头像底色（Claude 陶土橙） */
+    --avatar-text:          #fff;                    /* 账号头像文字色 */
     --accent-wash-strong:   #dbeafe;                 /* 开关 hover */
     --accent-border:        #bfdbfe;
     --accent-border-strong: #93c5fd;
@@ -92,7 +94,9 @@ html[data-theme="dark"] {
     --accent-brand: #98bdff;
     --accent-wash: #202e40;
     --accent-wash-faint: #1c2634;
-    --accent-wash-active: #303b4d;
+    --accent-wash-active: #3a3a3a;
+    --avatar-bg: #d97757;
+    --avatar-text: #141413;
     --accent-wash-strong: #354a65;
     --accent-border: #465f82;
     --accent-border-strong: #6384ae;
