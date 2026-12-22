@@ -2,7 +2,6 @@ import os
 
 # ★★★ 必须在 import app 之前执行 ★★★
 from uuid import uuid4
-os.environ["KB_BACKEND"] = "postgres"
 os.environ["JWT_SECRET"] = uuid4().hex + uuid4().hex
 
 # 2) Settings 的其余必填字段：CI 环境没有 .env，缺了会 ValidationError（import app 就炸）。
@@ -34,7 +33,8 @@ from app.db.models import Base, User, AuthSession
 from app.core.context import current_user
 from app.modules.auth.deps import COOKIE
 from app.modules.auth.tokens import digest, now, TTL, issue, ACCESS_TTL
-from app.modules.knowledge.retrieval.retriever import bm25_retriever
+from app.core.config import settings
+from app.modules.knowledge.repositories.chunk import ChunkRepository
 
 # No public fallback: every connection is restricted to this run's schema.
 SCHEMA = "test_" + uuid4().hex
@@ -62,7 +62,7 @@ async def _schema():
 async def _clean(_schema):
     """每个测试前清空数据（子表 → 父表）+ 重置 BM25 内存索引"""
     async with SessionLocal() as db:
-        for table in ("llm_calls", "chunks", "documents", "messages", "tasks", "sessions", "auth_sessions", "users"):
+        for table in ("llm_calls", "documents", "messages", "tasks", "sessions", "auth_sessions", "users"):
             await db.execute(text(f"DELETE FROM {table}"))
         admin = User(email="admin@example.org", role="admin", display_name="管理员", is_active=True)
         db.add(admin)
@@ -70,7 +70,6 @@ async def _clean(_schema):
         db.add(AuthSession(token_hash=digest(SCHEMA), user_id=admin.id, expires_at=now()+TTL))
         await db.commit()
     current_user.set(admin)
-    bm25_retriever.mark_dirty()  # ★ 全局单例，不重置会带着上个测试的索引
     yield
 
 
@@ -103,3 +102,36 @@ def mock_agent(monkeypatch):
 
     monkeypatch.setattr(task_service_module, "run_main_agent", fake_run)
     return fake_run
+
+
+@pytest.fixture
+def chunk_store(monkeypatch, tmp_path):
+    """仅替换 Milvus I/O，保留发布、权限检查和候选重排。真实集合由 test_milvus 覆盖。"""
+    monkeypatch.setattr(settings, "kb_data_dir", tmp_path)
+    monkeypatch.setattr(settings, "retriever", "bm25")
+    monkeypatch.setattr(settings, "embedding_dim", 2)
+    records = {}
+    vectors = {}
+
+    async def put_text(self, rows):
+        records.update((r["chunk_id"], r) for r in rows)
+
+    async def put_vectors(self, rows, values):
+        vectors.update((r["chunk_id"], v) for r, v in zip(rows, values, strict=True))
+
+    async def read(self, index):
+        return [r for r in records.values() if r["version"] == index.version]
+
+    async def delete(self, index):
+        for row in await read(self, index):
+            records.pop(row["chunk_id"])
+            vectors.pop(row["chunk_id"], None)
+
+    async def search(self, query, visible, limit, *, dense):
+        return [dict(r, score=1.0) for r in records.values()
+                if visible.get(r["document_id"]) == r["version"]
+                and (not dense or r["chunk_id"] in vectors)][:limit]
+
+    for method in (put_text, put_vectors, read, delete, search):
+        monkeypatch.setattr(ChunkRepository, method.__name__, method)
+    return records

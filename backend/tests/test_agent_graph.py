@@ -20,8 +20,8 @@ def tool_response(name, arguments):
     return "", [tool_call], {"role": "assistant", "content": "", "tool_calls": [call]}
 
 
-async def test_main_and_search_graph_keep_separate_messages(monkeypatch):
-    from app.modules.agent.subagents import search
+async def test_main_calls_tavily_directly(monkeypatch):
+    from app.modules.agent import main
 
     monkeypatch.setattr(graph.settings, "agent_max_model_calls", 4)
     monkeypatch.setattr(graph.settings, "agent_max_tool_calls", 2)
@@ -34,24 +34,16 @@ async def test_main_and_search_graph_keep_separate_messages(monkeypatch):
 
     async def call_model(messages, tools, on_token, agent_name, **kwargs):
         calls.append(agent_name)
-        if agent_name == "search_agent":
-            assert messages[1] == {"role": "user", "content": "child question"}
-            payload = json.loads(messages[-1]["content"])
-            if payload["stage"] == "plan":
-                answer = json.dumps({"query": "child question"})
-            else:
-                answer = json.dumps({"summary": payload["sources"][0]["content"],
-                                     "sufficient": True, "source_ids": [1]})
-        else:
-            assert messages[1]["content"] == "parent history"
-            if messages[-1]["role"] == "user":
-                return tool_response("search_agent", {"query": "child question"})
-            assert tools is None
-            result = json.loads(messages[-1]["content"])
-            assert result["status"] == "complete"
-            assert result["sources"][0]["url"] == "https://example.org/article"
-            answer = result["summary"]
-            await on_token(answer)
+        assert agent_name == "main_agent"
+        assert messages[1]["content"] == "parent history"
+        if messages[-1]["role"] == "user":
+            names = {tool["function"]["name"] for tool in tools}
+            assert {"tavily_search", "search_agent"} <= names
+            return tool_response("tavily_search", {"query": "topic"})
+        result = json.loads(messages[-1]["content"])
+        assert result["results"][0]["url"] == "https://example.org/article"
+        answer = result["results"][0]["content"]
+        await on_token(answer)
         return answer, [], {"role": "assistant", "content": answer}
 
     async def save(message):
@@ -66,7 +58,7 @@ async def test_main_and_search_graph_keep_separate_messages(monkeypatch):
     async def record(event):
         trace.append(event)
 
-    monkeypatch.setattr(search, "tavily_search", fake_search)
+    monkeypatch.setattr(main, "tavily_search", fake_search)
     monkeypatch.setattr(graph, "_call_model", call_model)
     trace_token = trace_sink.set(record)
     try:
@@ -79,19 +71,14 @@ async def test_main_and_search_graph_keep_separate_messages(monkeypatch):
 
     assert answer == "evidence"
     assert tokens == ["evidence"]
-    assert calls == ["main_agent", "search_agent", "search_agent", "main_agent"]
+    assert calls == ["main_agent", "main_agent"]
     assert [message["role"] for message in saved] == ["assistant", "tool", "assistant"]
     assert [(event["agent"], event["type"]) for event in progress] == [
-        ("main_agent", "progress"), ("search_agent", "progress"),
-        ("search_agent", "tool_result"), ("main_agent", "tool_result"),
+        ("main_agent", "progress"), ("main_agent", "tool_result"),
     ]
-    assert "args" not in progress[1]
     assert [(event["step"], event["status"]) for event in trace] == [
-        ("search_agent", "running"), ("plan", "running"), ("plan", "done"),
-        ("search", "running"), ("search", "done"), ("assess", "running"),
-        ("assess", "done"), ("search_agent", "done"),
+        ("tavily_search", "running"), ("tavily_search", "done"),
     ]
-    assert all(event["parent_step_id"] == trace[0]["step_id"] for event in trace[1:-1])
 
 
 async def test_graph_finalizes_without_tools_at_round_limit(monkeypatch):

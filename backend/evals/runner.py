@@ -63,10 +63,12 @@ async def run_one_case(case) -> CaseResult:
 
         # ---- 从事件流审计本轮实际行为 ----
         turn_dispatched = set()
+        main_tools = set()
         for e in events:
             if e.get("agent") != "main_agent" or e.get("type") != "progress":
                 continue
             for t in e.get("tools", []):
+                main_tools.add(t)
                 if t in SUBAGENT_NAMES:
                     turn_dispatched.add(t)
 
@@ -76,6 +78,9 @@ async def run_one_case(case) -> CaseResult:
 
         # ---- 逐项对照本轮 expect，失败原因带上轮次号 ----
         expect = turn.get("expect", {})
+        for tool in expect.get("required_tools", []):
+            if tool not in main_tools:
+                failures.append(f"第{i}轮主智能体未调用 {tool}")
         expected_subagents = sorted(expect.get("subagents", []))
         if sorted(turn_dispatched) != expected_subagents:
             failures.append(f"第{i}轮调度不符：期望 {expected_subagents}，实际 {sorted(turn_dispatched)}")

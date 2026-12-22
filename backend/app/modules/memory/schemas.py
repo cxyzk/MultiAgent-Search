@@ -22,3 +22,4 @@ class Preference(BaseModel):
 class Document(BaseModel):
     text: str
     revision: str
+    updated_at: datetime | None = None

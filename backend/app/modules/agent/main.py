@@ -16,10 +16,11 @@ from .subagents.weather import run_weather_agent
 from .tools.fetch_url import FETCH_URL_TOOL_SCHEMA, fetch_url
 from .tools.kb_search import KB_SEARCH_TOOL_SCHEMA, kb_search
 from .tools.schemas import SearchAgentArgs, WeatherAgentArgs
+from .tools.tavily_search import TAVILY_TOOL_SCHEMA, tavily_search
 
 SEARCH_AGENT_SCHEMA = tool_schema(
     "search_agent",
-    "联网搜索子智能体。需要实时信息、新闻、或你知识库之外的资料时调用。",
+    "复杂联网调研。适合需要交叉验证多个来源、核对冲突或多步检索的问题。简单查询优先用 tavily_search。",
     SearchAgentArgs,
 )
 
@@ -68,12 +69,12 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
     )
 
     if allow_search:
-        tools.extend([SEARCH_AGENT_SCHEMA, FETCH_URL_TOOL_SCHEMA])
-        tool_map.update(search_agent=run_search_agent, fetch_url=fetch_url)
+        tools.extend([TAVILY_TOOL_SCHEMA, SEARCH_AGENT_SCHEMA, FETCH_URL_TOOL_SCHEMA])
+        tool_map.update(tavily_search=tavily_search, search_agent=run_search_agent, fetch_url=fetch_url)
     else:
-        # 关掉「智能搜索」= 真正禁止联网：工具直接不给，避免模型自己决定去搜
+        # 本轮未授权网页搜索和读取，不提供搜索工具、搜索子智能体和网页读取工具。
         system_prompt += (
-            "\n\n【系统限制】用户已关闭联网搜索：search_agent 和 fetch_url 工具不可用。"
+            "\n\n【系统限制】用户已关闭联网搜索：tavily_search、search_agent 和 fetch_url 均不可用。"
             "不要尝试联网、也不要承诺稍后重试；基于已有知识回答，"
             "对可能过时的信息如实说明。"
         )
@@ -106,5 +107,5 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
         on_message=on_message,
         deep_think=deep_think,
         on_reasoning=on_reasoning,
-        delegating_tools=frozenset({"search_agent", "weather_agent"}),
+        delegating_tools=frozenset({"weather_agent", "search_agent"}),
     )

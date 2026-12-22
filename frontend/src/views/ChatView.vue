@@ -10,7 +10,8 @@
 
     <aside
         class="sidebar"
-        :class="{ collapsed: sidebarCollapsed, 'drawer-open': drawerOpen }"
+        :inert="isMobile && !drawerOpen"
+        :class="{ collapsed: !isMobile && sidebarCollapsed, 'drawer-open': drawerOpen }"
     >
       <!-- 内层锁死 261px：折叠动画期间只被外层裁切，子元素完全不重排 -->
       <div class="sidebar-inner">
@@ -65,7 +66,7 @@
       <div class="account-bar">
         <Transition name="account-pop">
           <div v-if="accountMenu" class="account-popover" role="menu" @click.stop @keydown.escape="accountMenu = false">
-            <button class="account-menu-item personalize" type="button" role="menuitem" @click="openPersonalization">
+            <button class="account-menu-item personalize" type="button" role="menuitem" @click="openSettings">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                 <path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
               </svg>
@@ -105,13 +106,13 @@
         </button>
       </div>
 
-      <!-- 折叠/抽屉按钮必须在内层之外：内层折叠时 opacity:0 + pointer-events:none，
-           放进去就会连"展开"的入口一起失效（开关不能被开关隐藏） -->
+      <!-- 桌面端折叠时内层不可交互，展开按钮保留在外层。 -->
       <button
+          v-if="!isMobile"
           class="collapse-btn"
           type="button"
-          :title="isMobile ? '收起菜单' : (sidebarCollapsed ? '展开侧边栏' : '收起侧边栏')"
-          @click="isMobile ? (drawerOpen = false) : (sidebarCollapsed = !sidebarCollapsed)"
+          :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          @click="sidebarCollapsed = !sidebarCollapsed"
       >
         <ViewBoxIcon/>
       </button>
@@ -132,7 +133,7 @@
       </Teleport>
     </aside>
 
-    <div class="app-body">
+    <div class="app-body" :inert="isMobile && (drawerOpen || !!route.meta.settings)">
       <header class="app-header">
         <!-- 移动端：打开侧边栏抽屉 -->
         <button
@@ -142,7 +143,7 @@
             aria-label="打开菜单"
             @click="drawerOpen = true"
         >
-          <ViewBoxIcon aria-hidden="true"/>
+          <MobileMenuIcon/>
         </button>
         <div class="session-title">{{ sessionTitle }}</div>
         <div v-if="sessionId" class="header-meta">
@@ -176,36 +177,14 @@
           <textarea
               v-model="input"
               class="chat-input"
-              placeholder="给 multiagent-agent 发送消息"
+              placeholder="给 multiagent 发送消息"
               :disabled="!!sessionId && !connected"
               rows="2"
-              @keydown.enter.exact.prevent="handleSend"
+              @keydown.enter="onComposerEnter"
           ></textarea>
 
-          <!-- 工具栏：左侧放各类开关，右侧放发送 -->
           <div class="input-toolbar">
-            <div class="toolbar-left">
-              <button
-                  class="tool-toggle"
-                  type="button"
-                  :class="{ on: deepThink }"
-                  title="深度思考：关闭时模型直接回答；开启时先推理再回答（更慢、更费 token）"
-                  @click="toggleDeepThink"
-              >
-                <ThinkingIcon/>
-                深度思考
-              </button>
-              <button
-                  class="tool-toggle"
-                  type="button"
-                  :class="{ on: webSearch }"
-                  title="联网搜索：关闭时绝不联网；开启后由模型自行决定是否搜索"
-                  @click="toggleWebSearch"
-              >
-                <SearchIcon/>
-                智能搜索
-              </button>
-            </div>
+            <ComposerOptions v-model:deep-think="deepThink" v-model:web-search="webSearch"/>
 
             <button v-if="running"
                 class="send-btn"
@@ -245,9 +224,9 @@
     </div>
     <PromptDialog
         :open="renameDialog.open"
-        title="重命名会话"
+        title="重命名此对话"
         :initial="renameDialog.session?.title || ''"
-        confirm-text="保存"
+        confirm-text="重命名"
         @confirm="onRenameConfirm"
         @cancel="renameDialog.open = false"
     />
@@ -260,7 +239,10 @@
         @confirm="onDeleteConfirm"
         @cancel="deleteDialog.open = false"
     />
-    <MemoryPanel v-if="route.name === 'personalization'" :initial-settings="initialSettings" @close="closePersonalization"/>
+    <SettingsPanel v-if="route.meta.settings" :account="account" :mobile="isMobile" :drawer-open="drawerOpen"
+                   @open-menu="drawerOpen = true"
+                   v-model:deep-think="deepThink" v-model:ctrl-enter="ctrlEnter"
+                   @close="closeSettings"/>
     <KbPanel v-if="account.role === 'admin'" :open="kbOpen" @close="kbOpen = false"/>
     <HtmlPreview :open="preview.open" :code="preview.code" @close="preview.open = false"/>
 
@@ -286,33 +268,33 @@ import type {ChatMessage, Citation, ServerEvent, TaskStatus} from '../types/type
 import ChatBubble from '../components/ChatBubble.vue'
 import HtmlPreview from '../components/HtmlPreview.vue'
 import NewChatIcon from '../components/NewChatIcon.vue'
+import MobileMenuIcon from '../components/MobileMenuIcon.vue'
 import {useRoute, useRouter} from 'vue-router'
-import readMemorySettings from '../api'
-import MemoryPanel from '../components/MemoryPanel.vue'
+import SettingsPanel from '../components/SettingsPanel.vue'
+import {settingsMobileQuery} from '../settings'
 import KbPanel from '../components/KbPanel.vue'
-import ThinkingIcon from '../components/ThinkingIcon.vue'
-import SearchIcon from '../components/SearchIcon.vue'
-
+import ComposerOptions from '../components/ComposerOptions.vue'
 
 const messages = ref<ChatMessage[]>([])
 const input = ref('')
 const running = ref(false)
 const reasoningText = ref('')
-// 输入框工具开关（刷新后保持）
+// 回答模式长期保存，网络搜索只授权给当前草稿。
 const deepThink = ref(localStorage.getItem('tool_deep_think') === '1')
-const webSearch = ref(localStorage.getItem('tool_web_search') === '1')
+const webSearch = ref(false)
+localStorage.removeItem('tool_web_search')
 watch(deepThink, (v) => localStorage.setItem('tool_deep_think', v ? '1' : '0'))
-watch(webSearch, (v) => localStorage.setItem('tool_web_search', v ? '1' : '0'))
 
-function toggleDeepThink(): void {
-  deepThink.value = !deepThink.value
-  hapticTap()
+const ctrlEnter = ref(localStorage.getItem('send_ctrl_enter') === '1')
+watch(ctrlEnter, v => localStorage.setItem('send_ctrl_enter', v ? '1' : '0'))
+
+function onComposerEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.shiftKey || event.altKey) return
+  if ((event.ctrlKey || event.metaKey) !== ctrlEnter.value) return
+  event.preventDefault()
+  if (!event.repeat) void handleSend()
 }
 
-function toggleWebSearch(): void {
-  webSearch.value = !webSearch.value
-  hapticTap()
-}
 const listEl = ref<HTMLElement | null>(null)
 const scrollGutter = ref(0)
 const innerEl = ref<HTMLElement | null>(null)
@@ -369,23 +351,15 @@ function pickEmptyHint(): void {
 // ★ 知识库面板开关
 const route = useRoute()
 const router = useRouter()
-let initialSettings: Promise<boolean> | undefined
 
-function preloadSettings() {
-  const pending = readMemorySettings.get<{enabled: boolean}>('/memories/settings').then(r => r.data.enabled)
-  initialSettings = pending
-  // The menu can close without opening the dialog.
-  void pending.catch(() => {
-    if (initialSettings === pending) initialSettings = undefined
-  })
-}
-
-function openPersonalization() {
+function openSettings() {
   accountMenu.value = false
-  void router.push({name: 'personalization', state: {fromChat: true}})
+  drawerOpen.value = false
+  if (route.meta.settings) return
+  void router.push({name: 'settings', params: {section: isMobile.value ? '' : 'general'}, state: {fromChat: true}})
 }
-function closePersonalization() {
-  if (window.history.state?.fromChat) router.back()
+function closeSettings() {
+  if (window.history.state?.fromChat) router.go(window.history.state.fromList ? -2 : -1)
   else void router.replace('/')
 }
 const kbOpen = ref(false)
@@ -407,7 +381,7 @@ function readSessionId(): string | null {
 
 function writeSessionPath(id: string | null, replace: boolean): void {
   const path = id ? '/c/' + id : '/'
-  if (route.name === 'personalization' || route.path === path) return
+  if (route.meta.settings || route.path === path) return
   const target = {path, query: route.query, hash: route.hash}
   void (replace ? router.replace(target) : router.push(target))
 }
@@ -419,7 +393,7 @@ writeSessionPath(sessionId.value, true)
 localStorage.removeItem('session_id')
 
 function onHistoryChange(): void {
-  if (route.name !== 'personalization' && readSessionId() !== sessionId.value) {
+  if (!route.meta.settings && readSessionId() !== sessionId.value) {
     switchSession(readSessionId(), true)
   }
 }
@@ -500,7 +474,6 @@ function closeMenu(): void {
 function toggleAccountMenu(): void {
   menu.value.visible = false
   accountMenu.value = !accountMenu.value
-  if (accountMenu.value) preloadSettings()
 }
 
 function onLogout(): void {
@@ -609,6 +582,12 @@ function onSessionClick(event: MouseEvent, id: string): void {
     event.stopPropagation()
     return
   }
+  if (isMobile.value) drawerOpen.value = false
+  if (route.meta.settings) {
+    // 主动选中会话才离开设置。路由变化后由 onHistoryChange 恢复会话。
+    void router.push('/c/' + id)
+    return
+  }
   switchSession(id)
 }
 
@@ -673,10 +652,10 @@ watch(sidebarCollapsed, (v) => {
 })
 
 // ★ 移动端：侧边栏做成抽屉。isMobile 决定是"抽屉"还是"常驻栏"的交互模型
-const isMobile = ref(false)
+const mobileQuery = window.matchMedia(settingsMobileQuery)
+const isMobile = ref(mobileQuery.matches)
 // ★ 抽屉是否打开（仅移动端生效）
 const drawerOpen = ref(false)
-let mql: MediaQueryList | null = null
 const shellEl = ref<HTMLElement | null>(null)
 
 // 部分浏览器只缩小可视视口，并在聚焦输入框时平移视口。
@@ -836,6 +815,11 @@ async function loadSessions(): Promise<void> {
 function createSession(): void {
   drawerOpen.value = false
   input.value = ''
+  webSearch.value = false
+  if (route.meta.settings) {
+    void router.push('/')
+    return
+  }
   switchSession(null)
 }
 
@@ -843,6 +827,7 @@ let navigation = 0
 function switchSession(id: string | null, replace = false): void {
   writeSessionPath(id, replace)
   if (id === sessionId.value && id !== null) return
+  webSearch.value = false
   pickEmptyHint()
   restoreRequest++   // 作废上一个会话仍在途的历史请求，避免误清新会话的加载态
   navigation++
@@ -951,6 +936,8 @@ async function handleSend(): Promise<void> {
   hapticTap()                    // 提交成功才震（手机上给一次轻触反馈）
   stickToBottom.value = true           // 自己发的消息，一定贴底
   const target = sessionId.value
+  const allowSearch = webSearch.value
+  webSearch.value = false
   input.value = ''
   running.value = true
   pendingCitations = []          // ★ 新一轮开始，清掉上一轮残留的引用
@@ -958,7 +945,7 @@ async function handleSend(): Promise<void> {
   try {
     const task = await submitTask(query, target, {
       deep_think: deepThink.value,
-      web_search: webSearch.value,
+      web_search: allowSearch,
     })
     if (!target) {
       void loadSessions()
@@ -971,14 +958,19 @@ async function handleSend(): Promise<void> {
     }
   } catch (e) {
     if (page !== navigation) return
-    if (isAxiosError(e) && e.response?.status === 404) {
+    const missingSession = isAxiosError(e) && e.response?.status === 404
+    if (missingSession) {
       switchSession(null, true)
       void loadSessions()
-      if (!input.value) input.value = query
+    }
+    if (!input.value) {
+      input.value = query
+      if (allowSearch) webSearch.value = true
+    }
+    if (missingSession) {
       toast.error('会话已不存在，请重新发送')
       return
     }
-    if (!input.value) input.value = query
     if (isAxiosError(e) && e.response?.status === 409) {
       toast.error('当前会话正在生成回答，请稍后再发送')
       if (!activeTask.value) await restoreHistory()
@@ -1057,10 +1049,8 @@ onMounted(() => {
   document.addEventListener('scroll', closeMenu, true)
   listEl.value?.addEventListener('scroll', updateStick, {passive: true})
 
-  // 移动端断点：768px 以下走抽屉模式
-  mql = window.matchMedia('(max-width: 768px)')
-  syncMobile(mql)
-  mql.addEventListener('change', syncMobile)
+  syncMobile(mobileQuery)
+  mobileQuery.addEventListener('change', syncMobile)
   window.visualViewport?.addEventListener('resize', syncViewport)
   window.visualViewport?.addEventListener('scroll', syncViewport)
 
@@ -1078,10 +1068,9 @@ onUnmounted(() => {
   ro = null
   document.removeEventListener('scroll', closeMenu, true)
   listEl.value?.removeEventListener('scroll', updateStick)
-  mql?.removeEventListener('change', syncMobile)
+  mobileQuery.removeEventListener('change', syncMobile)
   window.visualViewport?.removeEventListener('resize', syncViewport)
   window.visualViewport?.removeEventListener('scroll', syncViewport)
-  mql = null
   document.removeEventListener('click', closeMenu)   // ★ 不移除会泄漏，还会响应已卸载的组件
   window.clearTimeout(sessionListScrollTimer)        // 滚动条自动隐藏的计时器
   window.clearTimeout(longPressTimer)                // 长按检测的计时器
@@ -1089,7 +1078,7 @@ onUnmounted(() => {
 })
 
 watch(() => route.path, () => {
-  if (route.name !== 'personalization') initialSettings = undefined
+  if (isMobile.value) drawerOpen.value = false
   onHistoryChange()
 })
 </script>
@@ -1877,97 +1866,12 @@ watch(() => route.path, () => {
   cursor: not-allowed;
 }
 
-/* 工具栏：左侧放各类开关，右侧放发送 */
 .input-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px 8px 10px;
-}
-
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-/* 预留开关按钮：现在禁用态，功能接上后去掉 disabled 即可 */
-.tool-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: 100px;
-  background: var(--bg-raised);
-  color: var(--text-1);
-  font-size: 13px;
-  font-family: inherit;
-  cursor: pointer;
-  white-space: nowrap;
-  /* 移动端：跳过双击缩放检测 → click 立即触发，避免"松手后延迟变色" */
-  touch-action: manipulation;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
-}
-
-/* 图标跟着文字色走（currentColor），尺寸压到 13px 与 12px 文字更协调。
-   子组件内部的 svg 带的是自己的 scope id，必须用 :deep() 才能选中 */
-.tool-toggle :deep(svg) {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-}
-
-/* 只有真鼠标才应用 hover（触摸设备点一下会把 hover"粘住"，导致和选中色叠成多次变色） */
-@media (hover: hover) and (pointer: fine) {
-  .tool-toggle:hover:not(:disabled) {
-    background: var(--bg-hover);
-  }
-
-  /* 选中的开关 hover 时保持蓝色（上面的灰白 hover 特异性更高，会盖掉 .on） */
-  .tool-toggle.on:hover:not(:disabled) {
-    background: var(--accent-wash-strong);
-  }
-}
-
-.tool-toggle:active:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-/* 选中态按下去也保持蓝色（同理：提高特异性避免被覆盖） */
-.tool-toggle.on:active:not(:disabled) {
-  background: var(--accent-border);
-  border-color: var(--accent-border-strong);
-  color: var(--accent-brand);
-}
-
-/* 触摸设备：按下不改背景（否则会和状态色叠成多次变色），只保留 scale 反馈 */
-@media (hover: none) {
-  .tool-toggle:active:not(:disabled) {
-    background: var(--bg-raised);
-  }
-
-  .tool-toggle.on:active:not(:disabled) {
-    background: var(--accent-wash);
-  }
-}
-
-/* 禁用态用颜色变浅而不是整体 opacity：SVG 描边能均匀变灰，不会糊成一团 */
-.tool-toggle:disabled {
-  color: var(--text-disabled);
-  border-color: var(--border-subtle);
-  background: var(--bg-raised);
-  cursor: not-allowed;
-}
-
-/* 激活态：底色与用户气泡（.bubble-user）统一为 --accent-wash */
-.tool-toggle.on {
-  background: var(--accent-wash);
-  border-color: var(--accent-border);
-  color: var(--accent-brand);
 }
 
 .send-btn {
@@ -2027,15 +1931,15 @@ watch(() => route.path, () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
-  margin-right: 8px;
+  margin: 0 2px 0 -6px;
   padding: 0;
   border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-2);
+  border-radius: 50%;
+  background: var(--bg-raised);
+  color: var(--text-1);
   cursor: pointer;
   transition: background 0.15s;
 }
@@ -2068,7 +1972,7 @@ watch(() => route.path, () => {
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-height: 500px) and (pointer: coarse) {
   /* 侧边栏改成覆盖式抽屉：脱离文档流，不再挤压聊天区 */
   .sidebar {
     position: fixed;
@@ -2091,17 +1995,11 @@ watch(() => route.path, () => {
   }
 
   /* 抽屉态下内层始终可见（不受 collapsed 影响），宽度自适应侧边栏 */
-  .sidebar .sidebar-inner,
-  .sidebar.collapsed .sidebar-inner {
+  .sidebar .sidebar-inner {
     width: 100%;
     opacity: 1;
     pointer-events: auto;
     transition: none;
-  }
-
-  /* 移动端不用折叠态，宽度交给 drawer 控制 */
-  .sidebar.collapsed {
-    width: 82vw;
   }
 
   /* 抽屉宽度不是固定 261px，账号卡片随抽屉自适应铺满 */
@@ -2116,15 +2014,8 @@ watch(() => route.path, () => {
     background: transparent;
   }
 
-  /* 收起按钮固定在抽屉右上角 */
-  .sidebar .collapse-btn {
-    top: 12px;
-    right: 10px;
-  }
-
-  /* 移动端折叠按钮语义变成"关闭抽屉"，图标仍复用 */
-  .sidebar .collapse-btn svg {
-    transform: rotate(180deg);
+  .sider-title {
+    padding-right: 0;
   }
 
   /* 聊天区撑满全宽（侧边栏已脱离文档流） */
@@ -2187,12 +2078,6 @@ watch(() => route.path, () => {
     max-height: 30vh;
     padding: 12px 14px 6px;
     font-size: 16px; /* 16px 以下 iOS 会自动放大页面，务必别调小 */
-  }
-
-  /* 关闭按钮足够大，方便手指点 */
-  .sidebar .collapse-btn {
-    width: 32px;
-    height: 32px;
   }
 
   /* 移动端菜单项加大触摸区域（44px 左右是手指友好的下限） */

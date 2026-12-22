@@ -9,7 +9,6 @@ sqlalchemy==2.0.35
 asyncpg==0.32.0
 alembic==1.20.1
 python-multipart==0.0.32
-numpy==2.5.3
 jieba==0.42.1
 tavily-python==0.8.5
 pypdf==6.21.2

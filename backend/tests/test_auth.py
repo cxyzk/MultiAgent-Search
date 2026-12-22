@@ -6,7 +6,7 @@ from app.modules.auth.service import AccountCreationError, AuthService
 from app.modules.auth.passwords import hasher, verify_password
 from app.modules.chat.service import SessionService
 from app.modules.knowledge.service import KBService
-from app.modules.knowledge.retrieval.factory import get_retriever
+from app.modules.agent.tools.kb_search import kb_search
 from app.core.context import current_user
 
 
@@ -20,7 +20,7 @@ def test_passwords():
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_accounts(client, db_session):
+async def test_accounts(client, db_session, chunk_store):
     await SessionService(db_session).ensure_session("original")
     password = uuid4().hex
     member = User(email="demo@example.org", display_name="Demo",
@@ -28,15 +28,14 @@ async def test_accounts(client, db_session):
     db_session.add(member)
     await db_session.commit()
     doc = (await client.post("/api/kb/documents", data=dict(title="资料", content="暴力检索"))).json()
-    for shared in (False, True, False):
-        url = f"/api/kb/documents/{doc['id']}/sharing"
-        assert (await client.patch(url, json={"is_shared": shared})).status_code == 200
-        token = current_user.set(member)
-        try:
-            assert bool(await KBService(db_session).list_titles()) == shared
-            assert bool(await get_retriever().search("暴力检索")) == shared
-        finally:
-            current_user.reset(token)
+    token = current_user.set(member)
+    try:
+        assert await KBService(db_session).list_titles() == ["资料"]
+        result = await kb_search("暴力检索")
+        assert result["citations"][0]["title"] == "资料"
+        assert "暴力检索" in result["results"][0]["content"]
+    finally:
+        current_user.reset(token)
     assert (await client.post("/api/auth/logout")).is_success
     assert (await client.get("/api/session")).status_code == 401
     response = await client.post("/api/auth/login", json=dict(email=member.email, password=password))
@@ -44,7 +43,11 @@ async def test_accounts(client, db_session):
     assert (await client.get("/api/session")).json() == []
     assert (await client.get("/api/session/original/messages")).status_code == 404
     assert (await client.get("/api/kb/documents")).status_code == 403
-    assert (await client.patch(url, json={"is_shared": True})).status_code == 403
+    url = f"/api/kb/documents/{doc['id']}"
+    assert (await client.get(url)).status_code == 403
+    assert (await client.post("/api/kb/documents", data={"content": "test"})).status_code == 403
+    assert (await client.delete(url)).status_code == 403
+    assert (await client.post("/api/kb/search", json={"query": "暴力检索"})).status_code == 403
     assert (await client.post("/api/auth/refresh")).is_success
     assert (await client.get("/api/auth/me")).json()["id"] == member.id
     assert (await client.post("/api/auth/logout")).is_success

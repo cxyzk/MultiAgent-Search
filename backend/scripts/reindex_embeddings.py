@@ -1,4 +1,4 @@
-"""给存量 chunks 补 embedding（首次启用向量检索时跑一次）。
+"""给 Milvus 存量切片补建向量（首次启用向量检索时跑一次）。
 
 用法：cd backend && python -m scripts.reindex_embeddings
 """

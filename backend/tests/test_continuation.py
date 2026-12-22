@@ -17,4 +17,4 @@ async def test_continue_stays_local_unless_research_is_requested(monkeypatch):
     empty = await main.run_main_agent("继续", history_loader=load)
     assert not empty["tool_map"]
     explicit = await main.run_main_agent("继续上次调研", history_loader=load)
-    assert {"recall_research", "search_agent"} <= explicit["tool_map"].keys()
+    assert {"recall_research", "tavily_search"} <= explicit["tool_map"].keys()

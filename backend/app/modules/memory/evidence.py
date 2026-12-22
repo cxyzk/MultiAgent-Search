@@ -77,7 +77,7 @@ def _sources(messages: list) -> dict[str, dict]:
                     calls[call["id"]] = call["function"].get("name")
             continue
         tool = calls.get(message.tool_call_id)
-        if tool not in {"search_agent", "fetch_url"}:
+        if tool not in {"search_agent", "tavily_search", "fetch_url"}:
             continue
         try:
             data = json.loads(message.content)
@@ -85,7 +85,12 @@ def _sources(messages: list) -> dict[str, dict]:
             continue
         if not isinstance(data, dict) or data.get("error"):
             continue
-        sources = [data] if tool == "fetch_url" else data.get("sources", [])
+        if tool == "fetch_url":
+            sources = [data]
+        elif tool == "tavily_search":
+            sources = data.get("results", [])
+        else:  # 旧会话由搜索子智能体返回来源
+            sources = data.get("sources", [])
         if not isinstance(sources, list):
             continue
         for source in sources:

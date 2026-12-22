@@ -131,6 +131,7 @@ async def test_edit_whole_summary(client):
     path = "/api/memories/summary"
     doc = (await client.get(path)).json()
     assert "杭州" in doc["text"]
+    assert doc["updated_at"]
     text = "我住北京。\n\n" + "使用 Python。 " * 75 + "保留换行"
     saved = await client.put(path, json={**doc, "text": text})
     assert saved.status_code == 200
@@ -138,5 +139,7 @@ async def test_edit_whole_summary(client):
     actual = str(await personal_context(SessionLocal, 6000))
     assert "北京" in actual and "杭州" not in actual
     assert (await client.put(path, json=doc)).status_code == 409
-    assert (await client.put(path, json={**saved.json(), "text": ""})).json()["text"] == ""
+    cleared = (await client.put(path, json={**saved.json(), "text": ""})).json()
+    assert cleared["text"] == ""
+    assert cleared["updated_at"] is None
     assert await personal_context(SessionLocal, 900) == ([], 900)

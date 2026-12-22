@@ -1,7 +1,7 @@
 <template>
   <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none"
        stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-    <path :d="paths.get(name) ?? fallback" :stroke="colors.get(name) ?? 'currentColor'"/>
+    <path :d="paths.get(name === 'tavily_search' ? 'search' : name) ?? fallback" :stroke="colors.get(name) ?? 'currentColor'"/>
   </svg>
 </template>
 
@@ -11,6 +11,7 @@ const colors = new Map([
   ['load_skill', 'var(--trace-violet)'],
   ['session_summary', 'var(--trace-violet)'],
   ['manage_memory', 'var(--trace-violet)'],
+  ['tavily_search', 'var(--trace-blue)'],
   ['search_agent', 'var(--trace-blue)'],
   ['search', 'var(--trace-blue)'],
   ['supplement', 'var(--trace-blue)'],

@@ -80,18 +80,19 @@ async def test_recall_uses_display_order_with_web_search_disabled(client, monkey
 
     async def search(query, **kwargs):
         searches.append(query)
-        return {"sources": [a, b]}
+        return {"results": [a, b]}
 
     async def model(messages, tools, on_token, **kwargs):
         if messages[-1]["role"] == "tool":
             result = json.loads(messages[-1]["content"])
-            text = answer if len(result["sources"]) == 2 else result["sources"][0]["content"]
+            text = answer if "results" in result else result["sources"][0]["content"]
             return text, [], {"role": "assistant", "content": text}
         if messages[-1]["content"] == "查客流":
-            name, args = "search_agent", {"query": "客流"}
+            name, args = "tavily_search", {"query": "客流"}
         else:
             names = {tool["function"]["name"] for tool in tools}
-            assert "recall_evidence" in names and "fetch_url" not in names and "search_agent" not in names
+            assert "recall_evidence" in names
+            assert names.isdisjoint({"fetch_url", "tavily_search", "search_agent"})
             name, args = "recall_evidence", {"source_number": 2}
         function = {"name": name, "arguments": json.dumps(args)}
         call = SimpleNamespace(id="call", function=SimpleNamespace(**function))
@@ -99,7 +100,7 @@ async def test_recall_uses_display_order_with_web_search_disabled(client, monkey
             {"id": "call", "type": "function", "function": function},
         ]}
 
-    monkeypatch.setattr(main, "run_search_agent", search)
+    monkeypatch.setattr(main, "tavily_search", search)
     monkeypatch.setattr(graph, "_call_model", model)
     first = await submit(client, query="查客流", web_search=True)
     sid = first["session_id"]

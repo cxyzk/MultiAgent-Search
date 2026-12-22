@@ -1,4 +1,4 @@
-"""检索前按版本过滤，在返回给精排、Agent 或 HTTP 之前重新核对权限。"""
+"""检索前按版本过滤，在返回给精排、Agent 或 HTTP 之前重新核对发布状态和版本。"""
 import asyncio
 import logging
 
@@ -14,18 +14,18 @@ from .retriever import BM25Scorer, tokenize
 logger = logging.getLogger(__name__)
 
 
-async def visible(shared_only, dense=False):
+async def visible(*, dense=False):
     async with SessionLocal() as db:
         return await DocumentRepository(db).visible(
-            shared_only=shared_only, dense=dense, model=settings.embedding_model,
+            dense=dense, model=settings.embedding_model,
             collection=settings.milvus_vector_collection,
         )
 
 
-async def permitted(hits, shared_only):
+async def published_hits(hits):
     if not hits:
         return []
-    allowed = await visible(shared_only)
+    allowed = await visible()
     return [h for h in hits if allowed.get(h["document_id"]) == h["version"]]
 
 
@@ -45,18 +45,17 @@ def _rank_text(query, hits, limit, corpus_size):
 
 
 class MilvusRetriever:
-    def __init__(self, *, dense, shared_only, fallback=False):
+    def __init__(self, *, dense, fallback=False):
         self.dense = dense
-        self.shared_only = shared_only
         self.fallback = fallback
         self.repo = ChunkRepository()
 
     async def search(self, query: str, top_k: int = 5):
         if self.dense:
-            scope = await visible(self.shared_only, True)
+            scope = await visible(dense=True)
         else:
             async with SessionLocal() as db:
-                scope, corpus_size = await DocumentRepository(db).text_scope(shared_only=self.shared_only)
+                scope, corpus_size = await DocumentRepository(db).text_scope()
         original = query
         if not scope or top_k <= 0:
             return []
@@ -83,16 +82,15 @@ class MilvusRetriever:
             if self.dense and self.fallback:
                 return []
             raise
-        return await permitted(hits, self.shared_only)
+        return await published_hits(hits)
 
 
 class CheckedResults:
-    def __init__(self, retriever, shared_only):
+    def __init__(self, retriever):
         self.retriever = retriever
-        self.shared_only = shared_only
 
     async def search(self, query: str, top_k: int = 5):
         hits = await self.retriever.search(query, top_k)
-        allowed = await permitted(hits, self.shared_only)
+        allowed = await published_hits(hits)
         return [{key: row[key] for key in ("chunk_id", "document_id", "title", "content", "score")}
                 for row in allowed]

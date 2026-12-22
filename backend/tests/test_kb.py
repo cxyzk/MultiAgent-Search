@@ -2,15 +2,19 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.db.models import Chunk
+from app.core.config import settings
+from app.db.models import Document, DocumentIndex
 from app.db.session import SessionLocal
 from app.modules.knowledge import service
-from app.modules.knowledge.retrieval.embedding_retriever import EmbeddingRetriever
+from app.modules.knowledge.retrieval import embedding
+from app.modules.knowledge.retrieval.factory import build_retriever, get_retriever
 from app.modules.knowledge.router import MAX_FILE_BYTES
 from app.modules.knowledge.service import KBService
 
 
-@pytest.mark.asyncio(loop_scope="session")
+pytestmark = pytest.mark.usefixtures("chunk_store")
+
+
 async def test_upload_then_search(client):
     files = {"file": ("note.md",
                       "向量数据库在十万条以内用暴力检索就足够，百万级才需要 ANN 索引。".encode("utf-8"),
@@ -25,7 +29,6 @@ async def test_upload_then_search(client):
     assert hits and "暴力检索" in hits[0]["content"]
 
 
-@pytest.mark.asyncio(loop_scope="session")
 async def test_search_unrelated_query_returns_empty(client):
     """不相关查询必须返回空列表。
 
@@ -39,14 +42,12 @@ async def test_search_unrelated_query_returns_empty(client):
     assert resp.json()["hits"] == []
 
 
-@pytest.mark.asyncio(loop_scope="session")
 async def test_upload_rejects_empty(client):
     files = {"file": ("empty.md", b"", "text/markdown")}
     resp = await client.post("/api/kb/documents", files=files)
     assert resp.status_code == 400
 
 
-@pytest.mark.asyncio(loop_scope="session")
 async def test_upload_html_converts_to_markdown(client):
     """HTML 上传：标题转 Markdown 标题、代码块转围栏，chunker 才能识别结构。"""
     html = (
@@ -68,7 +69,7 @@ async def test_upload_html_converts_to_markdown(client):
     assert "```" in content               # 代码围栏保护住
 
 
-async def test_document_lifecycle(client, db_session):
+async def test_document_lifecycle(client, db_session, chunk_store):
     url = "/api/kb/documents"
     response = await client.post(url, data={"content": "# 一\nalpha\n# 二\nbeta"})
     assert response.status_code == 200
@@ -78,7 +79,8 @@ async def test_document_lifecycle(client, db_session):
     [item] = (await client.get(url)).json()
     assert item["title"] == "粘贴文本"
     assert item["chunk_count"] == 2
-    assert item["is_shared"] is False
+    assert "is_shared" not in item
+    assert (await client.patch(f"{detail_url}/sharing", json={"is_shared": True})).status_code == 404
     chunks = (await client.get(detail_url)).json()["chunks"]
     assert [chunk["seq"] for chunk in chunks] == [0, 1]
 
@@ -86,10 +88,10 @@ async def test_document_lifecycle(client, db_session):
     assert (await client.post(search, json={"query": "alpha"})).json()["hits"]
     assert (await client.delete(detail_url)).status_code == 200
     assert (await client.post(search, json={"query": "alpha"})).json()["hits"] == []
-    assert await db_session.scalar(select(Chunk.id)) is None
+    assert not chunk_store
+    assert await db_session.scalar(select(DocumentIndex.version)) is None
     assert (await client.delete(detail_url)).status_code == 200
     assert (await client.get(detail_url)).status_code == 404
-    assert (await client.patch(f"{detail_url}/sharing", json={"is_shared": True})).status_code == 404
 
 
 async def test_invalid_uploads(client):
@@ -102,51 +104,46 @@ async def test_invalid_uploads(client):
     assert (await client.get(url)).json() == []
 
 
-async def test_failed_chunk_insert_rolls_back_document(db_session, monkeypatch):
-    # 第二块违反 NOT NULL 约束，触发提交阶段的真实数据库错误。
-    monkeypatch.setattr(service, "split_text", lambda _: ["第一块", None])
-    invalidations = []
-    monkeypatch.setattr(service, "_invalidate_indexes", lambda: invalidations.append(True))
+async def test_failed_reservation_rolls_back_document(db_session, monkeypatch, chunk_store, tmp_path):
+    # 在写入文档后触发 document_indexes 的 NOT NULL 约束。
+    monkeypatch.setattr(settings, "embedding_model", None)
     svc = KBService(db_session)
     with pytest.raises(IntegrityError):
         await svc.add_document("不应留在库中", "正文")
     assert not db_session.in_transaction()
-    assert await svc.list_documents() == []
-    assert await db_session.scalar(select(Chunk.id)) is None
-    assert invalidations == []
+    assert await db_session.scalar(select(Document.id)) is None
+    assert not chunk_store
+    assert not list(tmp_path.rglob("chunks.json"))
 
 
-async def test_embedding_precedes_write_and_respects_sharing(db_session, monkeypatch):
+async def test_embedding_outside_transaction_and_searchable(db_session, monkeypatch):
     calls = []
 
     async def embed(texts):
         calls.append((texts, db_session.in_transaction()))
         return [[1.0, 0.0]]
 
-    monkeypatch.setattr(service, "embedding_enabled", lambda: True)
-    monkeypatch.setattr(service, "embed", embed)
-    monkeypatch.setattr("app.modules.knowledge.retrieval.embedding_retriever.embed", embed)
+    monkeypatch.setattr(settings, "embedding_api_key", "test")
+    monkeypatch.setattr(embedding, "embed", embed)
     svc = KBService(db_session)
     doc = await svc.add_document("资料", "内容")
     assert calls == [(["资料\n内容"], False)]
     assert not db_session.in_transaction()
-    for shared in (False, True, False):
-        assert await svc.share(doc["id"], shared)
-        hits = await EmbeddingRetriever(shared_only=True).search("内容")
-        assert [hit["document_id"] for hit in hits] == ([doc["id"]] if shared else [])
+    hits = await build_retriever("embedding", rerank=False).search("内容")
+    assert [hit["document_id"] for hit in hits] == [doc["id"]]
 
 
 async def test_embedding_failure_keeps_keyword_search(db_session, monkeypatch):
     async def unavailable(texts):
         raise TimeoutError
 
-    monkeypatch.setattr(service, "embedding_enabled", lambda: True)
-    monkeypatch.setattr(service, "embed", unavailable)
+    monkeypatch.setattr(settings, "embedding_api_key", "test")
+    monkeypatch.setattr(embedding, "embed", unavailable)
     svc = KBService(db_session)
     doc = await svc.add_document("检索", "keyword")
-    hits = await service.bm25_retriever.search("keyword")
+    hits = await get_retriever().search("keyword")
     assert hits[0]["document_id"] == doc["id"]
-    assert await EmbeddingRetriever().search("keyword") == []
+    assert await build_retriever("embedding", rerank=False).search("keyword") == []
 
 
 async def test_reindex_resumes_from_last_committed_batch(db_session, monkeypatch):
@@ -159,7 +156,7 @@ async def test_reindex_resumes_from_last_committed_batch(db_session, monkeypatch
             raise TimeoutError
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(service, "embed", embed)
+    monkeypatch.setattr(embedding, "embed", embed)
     with pytest.raises(TimeoutError):
         async for _ in service.reindex_embeddings(SessionLocal, batch_size=1):
             pass

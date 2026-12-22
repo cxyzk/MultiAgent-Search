@@ -102,6 +102,11 @@ async def test_main_registers_fetch_url_as_a_plain_online_tool(monkeypatch, allo
     async def run_graph(**kwargs):
         assert ("fetch_url" in kwargs["tool_map"]) == allowed
         assert ("fetch_url" in {tool["function"]["name"] for tool in kwargs["tools"]}) == allowed
+        for name in ("tavily_search", "search_agent"):
+            assert (name in kwargs["tool_map"]) == allowed
+            assert (name in {tool["function"]["name"] for tool in kwargs["tools"]}) == allowed
+        assert "search_agent" in kwargs["delegating_tools"]
+        assert "tavily_search" not in kwargs["delegating_tools"]
         assert "fetch_url" not in kwargs["delegating_tools"]
         return "ok"
 

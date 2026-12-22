@@ -1,22 +1,22 @@
 # MultiAgent-Search
 
-从零手搓的多智能体搜索系统：一个主智能体根据用户请求调度联网搜索 / 天气查询两个子智能体，并可通过 `kb_search` 检索本地知识库（RAG），全过程通过 SSE 实时可视化。
+主智能体按需调用联网搜索和本地知识库工具，并将天气查询交给天气子智能体。执行过程通过 SSE 实时展示。
 
 不依赖 LangChain / LangGraph 等编排框架——agent 循环、工具调用、多智能体调度、RAG 检索、进度推送全部手写实现，用于深入理解 agent 系统的底层机制。
 
 ## 功能
 
-- **多智能体调度**：主智能体分析请求，决定调度哪个子智能体（可并发多个），汇总结果作答
-  - `search_agent`：联网搜索（Tavily API，时事查询走新闻索引并按天数过滤）
+- **任务调度**：主智能体选择工具或子智能体，汇总结果作答。
+  - `tavily_search`：主智能体直接调用 Tavily API，时事查询走新闻索引并按天数过滤。
   - `weather_agent`：天气查询（Open-Meteo API，无需 key；支持当前实况、昨天/今天/明天/指定日期、多日预报与历史，国内外城市均可）
-- **网页读取**：开启智能搜索后，主 Agent 可直接用 `fetch_url` 读取链接，搜索子图也可用它核对选中来源的正文。
+- **网页读取**：开启网络搜索后，主智能体可直接用 `fetch_url` 读取链接。
 - **知识库 RAG**：上传 `.md` / `.txt` / `.pdf` / `.html` 或粘贴文本，切块入库后检索，命中片段带引用回显
   - **结构感知切分**：按 Markdown 标题分层（`heading_path` 进每块前缀）、**代码围栏整体成块**、保留缩进与空行——切分是地基，切坏了精排也救不回来
   - **三种检索模式**（`RETRIEVER` 环境变量）：`bm25` 关键词 / `embedding` 语义 / `hybrid`（RRF 融合两路召回）
   - **两阶段检索**（`RERANK_ENABLED`）：先多召回 20 条，再交给 `bge-reranker-v2-m3` 精排取 top_k——实测把"碰巧含关键词"的片段换成真正答案片段
   - **查询改写**（`QUERY_REWRITE_ENABLED`）：口语化问题 → 1~3 条检索式，多路召回后按 `chunk_id` 合并
   - `kb_search` 是**主智能体的普通工具**，不是子智能体——检索是确定性调用，不需要模型内部多轮决策
-  - BM25 零依赖手写（纯 Python）；向量用 `BAAI/bge-m3`（1024 维，内存矩阵 + 余弦）；中文 2-gram + 英文分词，**标题参与索引**
+  - Milvus 存储切片和向量，使用 Jieba 中文分词、标题加权、BM25 和余弦相似度检索
 - **移动端适配**：响应式布局，`≤768px` 时侧边栏变抽屉、聊天区全屏，适配刘海屏安全区与 iOS 键盘
 - **会话持久化**：会话与消息落盘 PostgreSQL（SQLAlchemy 2.0 async + asyncpg）。存储侧保留**全量轨迹**（assistant 中间轮 / tool 调用结果 / 最终回答，逐条增量落库），回填侧只喂**文本轮**（用户提问 + 最终回答），工具噪音不进上下文
 - **多轮对话**：主智能体带上下文理解追问（"那上海呢？"），历史跨服务重启、页面刷新均可恢复；子智能体保持无状态、拿到的 query 永远自包含
@@ -27,7 +27,7 @@
 - **自动化测试**：`pytest` 覆盖关键路径（会话 CRUD / 重命名持久化 / 任务状态流转 / 知识库上传检索 / SSE 生成器与队列），GitHub Actions 跑 CI——**测试防回归、评测量质量**，两者分工不同
 - **可观测性**：每次 LLM 调用落 `llm_calls` 表（prompt / completion / **缓存命中** / 耗时 / agent 名），按 task 汇总后随 `result` 事件推给前端——回答下方显示"2 次调用 · 1.2k tokens · LLM 2.0s"
 - **实时过程可视化**：调度决策、工具执行、最终回答通过 SSE 逐条推送（token 级流式），前端日志式呈现、断线自动重连
-- **联网搜索子图**：主智能体和天气复用通用图。搜索子图规划查询、调用 Tavily、评估证据，信息不足时最多换词补搜一次。结果包含 `status`、`summary`、`sources`、`queries` 和 `limitations`，状态为 complete、partial、empty 或 error。
+- **网络搜索**：在输入框的工具菜单中为单条消息开启。主智能体按需选择直接调用 `tavily_search` 或委派 `search_agent`。复杂搜索可由子智能体规划查询、评估来源并按需补搜。
 - **执行轨迹**：搜索、天气和知识库步骤实时显示在对应提问下。结构化事件按任务写入 `task_trace_events`，刷新后可在聊天页展开查看。
 - **聊天式前端**：Vue3 + TypeScript，Markdown 渲染 + 代码语法高亮
 
@@ -40,12 +40,13 @@ graph TB
     API --> SVC[各模块 Service]
     SVC -->|TaskManager 调度| RUN[TaskRunner]
     RUN --> MA[main_agent 主智能体]
-    MA -->|调度| SA[search_agent]
     MA -->|调度| WA[weather_agent]
     MA -->|普通工具调用| KS[kb_search]
-    SA -->|tavily_search| TV[Tavily API]
+    MA -->|tavily_search| TV[Tavily API]
+    MA -->|复杂调研| SA[search_agent]
+    SA -->|tavily_search| TV
     WA -->|get_weather| OM[Open-Meteo API]
-    KS -->|检索 BM25 / 向量 / 混合| KB[(chunks 索引)]
+    KS -->|检索 BM25 / 向量 / 混合| KB[(Milvus 切片与向量)]
     SVC --> REPO[各模块 Repository]
     MA -.->|消息与轨迹回调| RUN
     RUN -->|任务状态和消息| REPO
@@ -73,7 +74,7 @@ graph TB
 用户提问 → POST /api/task，保存会话、running 任务和用户提问，提交后返回 session_id 和 task_id
         → 后台任务按上下文预算回填历史问答和记忆
         → 主智能体 function calling 调度子智能体 / 调用 kb_search
-          · 涉及时效信息 → search_agent 联网搜索
+          · 涉及时效信息 → tavily_search 联网搜索
           · 涉及库内资料 → kb_search 检索本地知识库（命中则推 citations 事件）
         → 子智能体独立上下文中执行工具、消化结果，只返回摘要
         → 每条消息（assistant 中间轮 / tool 结果 / 最终回答）经 on_message 钩子增量落库
@@ -95,7 +96,7 @@ graph TB
 
 ## 单次提问的执行限制
 
-主 Agent、搜索 Agent、天气 Agent 和查询改写共用一次提问的调用预算。主图和天气图最多执行 8 轮工具调用，每次搜索子图最多请求 Tavily 两次，并为主 Agent 预留最终回答额度。配置见 `backend/.env.example`。
+主 Agent、搜索 Agent、天气 Agent 和查询改写共用一次提问的调用预算。主图和天气图最多执行 8 轮工具调用。Tavily 搜索计入普通工具调用预算。配置见 `backend/.env.example`。
 
 | 配置 | 默认值 | 约束 |
 |---|---|---|
@@ -122,7 +123,7 @@ graph TB
 
 表结构由 `backend/migrations` 管理。修改 ORM 后，在 backend 目录执行 `python -m alembic revision --autogenerate -m "change"`，审查生成的脚本，再执行 `python -m alembic upgrade head`。几个核心决策：
 
-空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `6a93d8f45b21`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
+空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `a91ce42b3d70`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。升级前请确认文档可供所有登录用户检索，并按[旧库升级说明](docs/Milvus本地部署与知识库设计.md#旧库升级)处理。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
 
 升级到 `31cad6fe4580` 时，旧聊天和知识库时间默认按 PostgreSQL 会话的 `TimeZone` 转换。如果旧应用使用了不同的本地时区，请显式指定，例如 `python -m alembic -x legacy_timestamp_timezone=Asia/Shanghai upgrade head`。旧登录会话的过期时间固定按 UTC 转换。
 
@@ -139,7 +140,7 @@ ORDER BY start_seq;
 
 ### 历史来源追问
 
-主 Agent 可用 `recall_evidence` 查询当前用户、当前会话中已完成任务的搜索和网页证据。按编号查询时，使用最近一轮取得网页证据的回答，优先采用参考来源列表的顺序。新回答将 URL 顺序写入 `messages.reference_urls`，旧回答按需解析 Markdown。按主题查询时，工具匹配已保存的标题、URL 和正文片段，默认返回 3 条。关闭智能搜索后仍可查阅这些历史资料。
+主 Agent 可用 `recall_evidence` 查询当前用户、当前会话中已完成任务的搜索和网页证据。按编号查询时，使用最近一轮取得网页证据的回答，优先采用参考来源列表的顺序。新回答将 URL 顺序写入 `messages.reference_urls`，旧回答按需解析 Markdown。按主题查询时，工具匹配已保存的标题、URL 和正文片段，默认返回 3 条。关闭网络搜索后仍可查阅这些历史资料。
 
 - **存全量、喂精简**：存储侧保留完整事件流——`user` 提问、`assistant` 中间轮（带 `tool_calls`）、`tool` 结果、最终回答，逐条增量落库；回填 LLM 只取**文本轮**（`role IN (user, assistant)`、`tool_calls IS NULL`、`content != ''`）。调试时可完整回放，上下文里没有工具噪音
 - **事件流模型**：一条消息一行（不是一问一答一行），`tool_call_id` 负责配对"调用声明 ↔ 调用结果"；一次询问落库行数 = 1 (user) + R (assistant 行) + T (tool 行)
@@ -149,9 +150,9 @@ ORDER BY start_seq;
 
 ### Windows 本机启动
 
-安装后端依赖、配置好 `backend/.env` 和 PostgreSQL 后，在项目根目录运行 `.\start-local.ps1`。请先启动 Docker Desktop。脚本通过 Docker Compose 启动 Milvus Standalone（本机 19531 端口），执行 Alembic 迁移，随后启动后端。已有后端进程时保留该进程。只启动 Milvus 可使用 `.\start-local.ps1 -MilvusOnly`。
+安装后端依赖、配置好 `backend/.env` 和 PostgreSQL 后，在项目根目录运行 `.\start-local.ps1`。请先启动 Docker Desktop。脚本通过 Docker Compose 启动 Milvus Standalone（本机 19530 端口），执行 Alembic 迁移，随后启动后端。已有后端进程时保留该进程。只启动 Milvus 可使用 `.\start-local.ps1 -MilvusOnly`。
 
-`KB_BACKEND=milvus` 将新切片、中文 BM25 和 1024 维语义向量存入本机 Milvus。PostgreSQL 保存权限、文档和索引状态。旧配置缺少该字段时继续使用 `postgres`。已有文档的环境请先停写并执行迁移，再切换配置。详见[本机安装、迁移和故障恢复](docs/Milvus本地部署与知识库设计.md)。
+知识库统一使用 Milvus 保存切片文本、中文 BM25 索引和语义向量。PostgreSQL 保存文档元数据、权限和索引状态。详见[本机安装、升级和故障恢复](docs/Milvus本地部署与知识库设计.md)。
 
 ### 检索流程
 
@@ -163,7 +164,8 @@ ORDER BY start_seq;
 
 | | 内部要决策吗 | 结论 |
 |---|---|---|
-| `search_agent` | 要（选词 → 判断够不够 → 换切口重试 → 按格式输出） | 独立循环 ✅ |
+| `search_agent` | 规划检索、评估来源、补充证据 | 搜索子智能体 |
+| `tavily_search` | 查询选择和证据判断由主智能体负责 | 普通工具 |
 | `weather_agent` | 不要（一次 API + 格式化） | 严格说也不需要 |
 | **`kb_search`** | **不要**（`query → top_k`，纯确定性调用） | **做成普通工具** |
 
@@ -193,7 +195,7 @@ ORDER BY start_seq;
 
 - **两阶段检索**（`reranked_retriever.py` + `rerank.py`）：先召回 20 条候选，再调 `bge-reranker-v2-m3` 精排取 `top_k`。实测同一 query：「多智能体怎么调度」召回阶段 Top1 是"碰巧含关键词"的文档开头（BM25 11.09），精排后变成真正答案所在的「功能」节（relevance 0.88）；rerank 失败自动降级为召回顺序
 - **查询改写**（`query_rewrite.py`）：口语化问题先交给 LLM 改写成 1~3 条检索式（"那个缓存的东西怎么实现的来着" → `缓存 实现 原理`），多路并发召回后按 `chunk_id` 去重合并；解析失败一律降级为原问题
-- **索引**：Milvus 模式按文档增量写入，文本校验通过后发布。旧 PostgreSQL 模式使用进程内缓存
+- **索引**：Milvus 按文档增量写入，文本校验通过后发布
 - **不硬凑**：BM25 要求 `score > 0`、向量要求余弦 `≥ 0.3`，不相关查询返回空
 - **降级**：embedding 调用失败（网络 / 429）不阻塞入库——该文档退化为 BM25 可检索，之后可跑 `scripts/reindex_embeddings.py` 补向量
 
@@ -224,7 +226,7 @@ ORDER BY start_seq;
 
 ### 空结果必须显式告知
 
-`kb_search` 无命中时返回 `{"results": [], "note": "知识库没有命中相关片段，可以改用 search_agent 联网搜索"}`——只返回空列表时模型很容易自己编，这是 RAG 最常见的幻觉来源。
+知识库未命中时，`kb_search` 会明确提示主智能体本地资料不足，本轮获准联网时可按需调用 `tavily_search`。
 
 ## 移动端适配
 
@@ -331,6 +333,7 @@ cd backend
 python -m venv .venv && .venv/Scripts/activate   # Windows；macOS/Linux 用 source .venv/bin/activate
 pip install -r requirements.txt
 copy .env.example .env                            # 填入 LLM 与 Tavily 的 key
+docker compose -f ../compose.milvus.yaml up -d --wait  # 启动本机 Milvus
 python -m alembic upgrade head                    # 先创建 PostgreSQL 空库并设置 .env 中的 DB_URL
 python run.py                                     # 服务起在 :8001
 pip install -r requirements-dev.txt               # 测试依赖（pytest / pytest-asyncio）
@@ -349,6 +352,7 @@ npm run dev                                       # 页面起在 :5173，/api �
 | `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | 任意 OpenAI 兼容模型（DeepSeek / 通义均实测可用） |
 | `TAVILY_API_KEY` | 联网搜索用，[tavily.com](https://tavily.com) 免费档每月 1000 次 |
 | `DB_URL` | PostgreSQL 异步连接串，例如 `postgresql+asyncpg://app_user:change_me@127.0.0.1:5432/multiagent` |
+| `MILVUS_URI` | 知识库连接地址，默认 `http://127.0.0.1:19530` |
 | `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | 向量检索（硅基流动 `BAAI/bge-m3`）；不配则自动退化为纯 BM25 |
 | `RETRIEVER` | 检索模式：`bm25`（默认）/ `embedding` / `hybrid` |
 | `RERANK_ENABLED` / `RERANK_MODEL` | 两阶段检索的精排（硅基流动 `BAAI/bge-reranker-v2-m3`）；默认关闭 |
@@ -372,14 +376,14 @@ Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq 'WLA
 
 ### 使用知识库
 
+管理员负责上传和管理文档。所有登录用户都能在聊天中检索和引用已发布文档，包括升级前未共享的文档。
+
 1. 点侧边栏「📚 知识库」打开抽屉
 2. 上传 `.md` / `.txt` / `.pdf` / `.html`（≤5MB）或粘贴文本——可点选也可直接拖拽
 3. 点文档可展开查看切分结果，也可用「检索调试」直接看当前检索器的命中排序
 4. 回到聊天，问库内相关内容即可——主智能体会自动调 `kb_search`，回答下方可展开「参考片段」
 
-> Milvus 模式下上传成功即可检索。向量调用失败时可在 backend 目录执行 `python -m scripts.reindex_embeddings` 补建。
->
-> 启用向量模式时：新上传的文档会自动向量化；**存量文档**跑一次 `python scripts/reindex_embeddings.py` 补齐。
+> 上传成功即可检索。首次启用向量或向量调用失败后，在 backend 目录执行 `python -m scripts.reindex_embeddings` 补建。
 
 ## API 一览
 
@@ -405,7 +409,7 @@ Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq 'WLA
 
 ## 技术栈
 
-- **后端**：Python / FastAPI（SSE 流式推送，StreamingResponse）/ OpenAI 兼容 SDK（异步） / httpx / SQLAlchemy 2.0 async + asyncpg / numpy（向量检索） / pypdf（PDF 解析） / tavily-python（搜索 SDK） / python-multipart（文件上传） / PyYAML（评测用例） / pytest + pytest-asyncio（测试）
+- **后端**：Python / FastAPI（SSE 流式推送，StreamingResponse）/ OpenAI 兼容 SDK（异步） / httpx / SQLAlchemy 2.0 async + asyncpg / PyMilvus（切片与向量检索） / pypdf（PDF 解析） / tavily-python（搜索 SDK） / python-multipart（文件上传） / PyYAML（评测用例） / pytest + pytest-asyncio（测试）
 - **前端**：Vue3（script setup）/ TypeScript / Vite / axios + EventSource / marked + highlight.js + DOMPurify
 - **代码分层** 后端按业务模块组织，认证、会话、记忆和知识库采用 `Router → Service → Repository` 三层结构。
 - **CI**：GitHub Actions（push / PR 自动跑 pytest）
@@ -428,11 +432,10 @@ backend/
       agent/      LangGraph 执行图、子智能体与工具
       knowledge/  知识库
         router.py       接收上传、校验请求、映射 HTTP 错误
-        deps.py         为 Service 和 Repository 注入同一个请求级会话
-        service.py      解析、切分、向量化、事务提交与回滚、索引失效
+        deps.py         为知识库服务注入请求级会话
+        service.py      文档解析、切分与检索
         indexing.py     发布、补建、删除与失败恢复
         repositories/   PostgreSQL 文档目录和 Milvus 切片
-        repository.py   旧 PostgreSQL 切片后端
         retrieval/      BM25、向量、混合检索与重排
       memory/     会话记忆与个人记忆
         service.py / personal_service.py  会话摘要和账号记忆管理

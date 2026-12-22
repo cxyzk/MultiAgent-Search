@@ -43,8 +43,7 @@ async def _document_lock(doc_id):
 def _archive(doc_id, raw, pieces):
     directory = _directory(doc_id)
     directory.mkdir(parents=True, exist_ok=True)
-    if raw is not None:
-        (directory / "original").write_bytes(raw)
+    (directory / "original").write_bytes(raw)
     temp = directory / "chunks.tmp"
     temp.write_text(json.dumps(pieces, ensure_ascii=False), encoding="utf8")
     temp.replace(directory / "chunks.json")
@@ -59,6 +58,7 @@ def _clear(doc_id):
 
 
 def _text_rows(index, title, pieces):
+    # 快照保留 [原切片 ID 或 null, 正文] 格式，恢复时沿用已分配的 ID。
     base = INT32_END + index.version * STRIDE
     if len(pieces) >= STRIDE or base + len(pieces) >= 2**53:
         raise InvalidDocument("切片 ID 超出可用范围")
@@ -90,7 +90,7 @@ class IndexService:
             document = dict(owner_id=owner_id, title=title, source=source)
             await self._reserve(doc_id, title, [(None, text) for text in texts], raw, document)
 
-    async def _reserve(self, doc_id, title, pieces, raw=None, document=None):
+    async def _reserve(self, doc_id, title, pieces, raw, document):
         if not pieces:
             raise InvalidDocument("没有可索引的正文")
         if len(title) > 256 or any(len(("\n".join([title] * 3 + [text])).encode()) > 65535
@@ -162,18 +162,6 @@ class IndexService:
         await asyncio.to_thread(_clear, index.document_id)
         async with transaction(self.db):
             await self.catalog.finish_delete(index.version)
-
-    async def migrate(self):
-        async with transaction(self.db):
-            documents = await self.catalog.unmigrated()
-        for doc in documents:
-            async with _document_lock(doc.id):
-                async with transaction(self.db):
-                    if await self.catalog.find(doc.id):
-                        continue
-                    rows = await self.catalog.legacy_chunks(doc.id)
-                await self._reserve(doc.id, doc.title, [(r.id, r.content) for r in rows])
-        return len(documents)
 
     async def recover(self):
         async with transaction(self.db):

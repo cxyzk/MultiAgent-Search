@@ -12,12 +12,7 @@ class DocumentUploadResponse(BaseModel):
     chunks: int
 
 
-class Sharing(BaseModel):
-    is_shared: bool
-
-
 class DocumentItem(BaseModel):
-    is_shared: bool
     id: str
     title: str
     source: str | None

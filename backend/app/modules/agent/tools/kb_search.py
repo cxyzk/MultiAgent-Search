@@ -40,9 +40,9 @@ async def kb_search(query: str, top_k: int = 5) -> dict:
     hits = sorted(merged.values(), key=lambda item: item["score"], reverse=True)[:top_k]
 
     if not hits:
-        # ★ 关键：明确告诉模型“没查到”，它才会去调 search_agent 或如实说不知道
+        # ★ 关键：明确告诉模型“没查到”，它才会去调 tavily_search 或如实说不知道
         #   返回空列表而不给 note，模型很容易自己编
-        return {"results": [], "note": "知识库没有命中相关片段，可以改用 search_agent 联网搜索"}
+        return {"results": [], "note": "知识库没有命中相关片段，若本轮允许联网，可按需直接搜索或委派复杂调研"}
 
     return {
         "results": [

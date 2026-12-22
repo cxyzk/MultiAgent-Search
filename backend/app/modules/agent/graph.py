@@ -56,7 +56,7 @@ async def execute_tool(tool_call, ctx: "AgentContext") -> str:
                     step.status = "partial"
                 elif result.get("status") == "empty":
                     step.status = "empty"
-                items = result.get("results") if func_name == "kb_search" else result.get("sources")
+                items = result.get("results") if func_name in {"kb_search", "tavily_search"} else result.get("sources")
                 if isinstance(items, list):
                     step.count = len(items)
                     if not items and step.status == "done":

@@ -1,0 +1,304 @@
+<script setup lang="ts">
+import {computed, nextTick, onUnmounted, ref} from 'vue'
+import {hapticTap} from '../utils/haptic'
+import ThinkingIcon from './ThinkingIcon.vue'
+import SearchIcon from './SearchIcon.vue'
+
+const deepThink = defineModel<boolean>('deepThink', {required: true})
+const webSearch = defineModel<boolean>('webSearch', {required: true})
+const root = ref<HTMLElement>()
+const toolsButton = ref<HTMLButtonElement>()
+const panel = ref<HTMLElement>()
+const open = ref<'tools' | 'mode' | null>(null)
+const availableHeight = ref(0)
+let trigger: HTMLButtonElement | null = null
+
+const options = computed(() => open.value === 'tools'
+  ? [{id: 'search', title: '网络搜索', detail: '本次按需联网搜索', checked: webSearch.value}]
+  : [
+    {id: 'deep', title: '推理', detail: '响应时间较长', checked: deepThink.value},
+    {id: 'fast', title: '快速', detail: '立即答复', checked: !deepThink.value},
+  ])
+
+function measure() {
+  if (root.value) availableHeight.value = root.value.getBoundingClientRect().top - 16
+}
+
+function outside(event: Event) {
+  if (!root.value?.contains(event.target as Node)) close()
+}
+
+function editingMessage() {
+  const input = document.activeElement
+  return input instanceof HTMLTextAreaElement && input.form === root.value?.closest('form')
+}
+
+// 触屏浏览器还可能在轻触后派发 mousedown，避免按钮接管输入焦点。
+function keepInputFocus(event: MouseEvent) {
+  if (editingMessage() && event.button === 0) event.preventDefault()
+}
+
+function close(restoreFocus = false) {
+  open.value = null
+  document.removeEventListener('pointerdown', outside, true)
+  document.removeEventListener('focusin', outside)
+  document.removeEventListener('input', outside)
+  document.removeEventListener('keydown', onEditingKey)
+  window.removeEventListener('resize', measure)
+  if (restoreFocus && !editingMessage()) trigger?.focus({preventScroll: true})
+}
+
+function onEditingKey(event: KeyboardEvent) {
+  if (editingMessage() && !event.isComposing && ['Escape', 'Enter'].includes(event.key)) close()
+}
+
+onUnmounted(close)
+
+async function toggle(menu: 'tools' | 'mode', event: MouseEvent) {
+  if (open.value === menu) return close(true)
+  trigger = event.currentTarget as HTMLButtonElement
+  measure()
+  open.value = menu
+  document.addEventListener('pointerdown', outside, true)
+  document.addEventListener('focusin', outside)
+  document.addEventListener('input', outside)
+  document.addEventListener('keydown', onEditingKey)
+  window.addEventListener('resize', measure)
+  if (editingMessage()) return
+  await nextTick()
+  const selected = panel.value?.querySelector<HTMLButtonElement>('[aria-pressed="true"], [role="switch"]')
+  selected?.focus({preventScroll: true})
+}
+
+function choose(id: string) {
+  if (id === 'search') webSearch.value = !webSearch.value
+  else deepThink.value = id === 'deep'
+  hapticTap()
+  close(true)
+}
+
+function removeSearch() {
+  webSearch.value = false
+  close()
+  if (!editingMessage()) toolsButton.value?.focus({preventScroll: true})
+  hapticTap()
+}
+</script>
+
+<template>
+  <div ref="root" class="options" @keydown.esc.stop="close(true)"
+       @pointerdown="keepInputFocus" @mousedown="keepInputFocus">
+    <button ref="toolsButton" type="button" class="trigger"
+            :aria-expanded="open === 'tools'" aria-label="工具" title="工具"
+            @click="toggle('tools', $event)">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 7h2m7 0h9M3 17h9m7 0h2"/>
+        <circle cx="8.5" cy="7" r="3.5"/><circle cx="15.5" cy="17" r="3.5"/>
+      </svg>
+      <span v-if="!webSearch">工具</span>
+    </button>
+    <div v-if="webSearch" class="search-chip">
+      <SearchIcon aria-hidden="true"/>
+      网络搜索
+      <button type="button" aria-label="关闭网络搜索" title="关闭网络搜索" @click="removeSearch">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg>
+      </button>
+    </div>
+    <button type="button" class="trigger mode-button" :aria-expanded="open === 'mode'"
+            :aria-label="deepThink ? '回答模式：推理' : '回答模式：快速'"
+            :title="deepThink ? '推理' : '快速'"
+            @click="toggle('mode', $event)">
+      <ThinkingIcon v-if="deepThink" aria-hidden="true"/>
+      <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 4 14h7l-.5 8L20 10h-7Z"/></svg>
+      <span>{{ deepThink ? '推理' : '快速' }}</span>
+    </button>
+
+    <div v-if="open" ref="panel" class="panel" :class="open" role="group"
+         :aria-label="open === 'mode' ? '回答模式' : '工具'"
+         :style="{maxHeight: availableHeight + 'px'}">
+      <div v-if="open === 'mode'" class="hint">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/>
+        </svg>
+        推理会先分析问题再回答，适合需要多步思考的任务。
+      </div>
+      <button v-for="item in options" :key="item.id" type="button" class="choice"
+              :role="item.id === 'search' ? 'switch' : undefined"
+              :aria-checked="item.id === 'search' ? item.checked : undefined"
+              :aria-pressed="item.id === 'search' ? undefined : item.checked"
+              @click="choose(item.id)">
+        <SearchIcon v-if="item.id === 'search'" aria-hidden="true"/>
+        <ThinkingIcon v-else-if="item.id === 'deep'" aria-hidden="true"/>
+        <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 4 14h7l-.5 8L20 10h-7Z"/></svg>
+        <span><strong>{{ item.title }}</strong>{{ item.detail }}</span>
+        <svg v-if="item.checked" class="check" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m6 12 4 4 8-8"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.options {
+  position: relative;
+  display: flex;
+  flex: 1;
+  container-type: inline-size;
+  align-items: center;
+  gap: 5px;
+}
+button, .hint {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-1);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.45;
+  text-align: left;
+}
+button {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.options svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.trigger, .search-chip {
+  white-space: nowrap;
+  padding: 0 13px;
+  height: 38px;
+  gap: 8px;
+  font-weight: 600;
+  border-radius: 99px;
+}
+.trigger[aria-expanded=true], .choice[aria-pressed=true], .choice[aria-checked=true] {
+  background: var(--bg-hover-strong);
+}
+.mode-button { margin-left: auto; }
+.trigger {
+  flex: none;
+  padding-inline: 10px;
+}
+.search-chip {
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+  gap: 6px;
+  font-size: 15px;
+  color: var(--text-1);
+  background: var(--bg-hover-strong);
+}
+.search-chip button {
+  border-radius: 50%;
+  padding: 6px;
+}
+@media (max-width: 768px) {
+  .trigger > span { display: none; }
+  /* 输入框两侧的圆形按钮 */
+  .options .trigger {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 50%;
+  }
+  .options .trigger > svg {
+    width: 20px;
+    height: 20px;
+  }
+  .options .trigger:first-child { margin-left: -8px; }
+}
+@container (max-width: 280px) {
+  .trigger > span { display: none; }
+  .search-chip {
+    font-size: 14px;
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  .search-chip { padding-right: 0; }
+}
+.panel {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 5;
+  box-sizing: border-box;
+  overflow-y: auto;
+  max-width: calc(100% + 46px);
+  background: var(--bg-raised);
+  box-shadow: 0 4px 12px var(--shadow-color-2), 0 16px 40px var(--shadow-color-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 25px;
+  padding: 8px;
+}
+.tools { left: 0; width: 295px; border-radius: 29px; padding: 9px; }
+.tools .choice { font-size: 16px; border-radius: 20px; padding: 9px 15px; }
+.mode { right: clamp(-46px, 100% - 316px, 0px); width: 316px; }
+.hint, .choice {
+  padding: 8px 13px;
+  border-radius: 17px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.hint {
+  color: var(--text-2);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-subtle);
+  font-size: 14px;
+}
+.mode .choice { margin-top: 5px; }
+strong { display: block; }
+.options .check {
+  margin-left: auto;
+  width: 25px;
+  height: 25px;
+  background: var(--accent-hover);
+  color: var(--on-accent);
+  border-radius: 50%;
+  stroke-width: 2;
+}
+@media (max-width: 768px) {
+  .panel {
+    bottom: calc(100% + 4px);
+    width: 216px;
+    padding: 6px;
+    border: 0;
+    border-radius: 20px;
+    box-shadow: 0 4px 18px var(--shadow-color-2);
+  }
+  .tools { left: -11px; }
+  .mode { right: clamp(-46px, 100% - 216px, 0px); }
+  .mode .hint {
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 14px;
+    font-size: 12px;
+    line-height: 17px;
+  }
+  .mode .choice { margin-top: 3px; }
+  .panel .choice {
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: 15px;
+    font-size: 13px;
+    line-height: 19px;
+  }
+  .panel .choice strong { font-size: 14px; }
+  .panel .choice > svg:first-child, .mode .hint svg { width: 16px; height: 16px; }
+  .panel .choice > .check { width: 20px; height: 20px; }
+}
+@media (hover: hover) {
+  button:hover { background: var(--bg-hover); }
+}
+button:focus-visible { outline: 2px solid var(--accent); }
+</style>

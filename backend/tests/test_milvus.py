@@ -5,12 +5,12 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.config import settings
 from app.core.context import current_user
 from app.db.milvus import IndexUnavailable, milvus
-from app.db.models import Chunk, DocumentIndex
+from app.db.models import DocumentIndex
 from app.db.session import SessionLocal
 from app.modules.agent.tools.kb_search import kb_search
 from app.modules.knowledge.indexing import IndexService
@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(not os.getenv("TEST_MILVUS_URI"), reason="需要
 @pytest_asyncio.fixture(autouse=True)
 async def store(monkeypatch, tmp_path):
     name = "test_" + uuid4().hex
-    for key, value in dict(kb_backend="milvus", milvus_uri=os.environ["TEST_MILVUS_URI"],
+    for key, value in dict(milvus_uri=os.environ["TEST_MILVUS_URI"],
                            kb_data_dir=tmp_path, milvus_text_collection=name + "_txt",
                            milvus_vector_collection=name + "_vec", embedding_dim=1024,
                            embedding_model="test", embedding_api_key="local-test", retriever="hybrid").items():
@@ -52,17 +52,16 @@ async def test_milvus_http_and_permissions(client, db_session, monkeypatch):
     url = base + "/" + doc["id"]
     assert (await client.get(base)).json()[0]["chunk_count"] == 2
     assert [r["seq"] for r in (await client.get(url)).json()["chunks"]] == [0, 1]
-    assert await db_session.scalar(select(Chunk.id)) is None
+    assert await db_session.scalar(text("SELECT to_regclass('chunks')")) is None
     assert (await db_session.scalar(select(DocumentIndex))).vector_count == 2
     for mode in ("bm25", "embedding", "hybrid"):
         monkeypatch.setattr(settings, "retriever", mode)
         hits = (await client.post("/api/kb/search", json={"query": "向量数据库"})).json()["hits"]
         assert hits and "向量数据库" in hits[0]["content"], (mode, hits)
-    for shared in (False, True, False):
-        assert (await client.patch(url + "/sharing", json={"is_shared": shared})).is_success
         token = current_user.set(SimpleNamespace(role="user"))
         try:
-            assert bool((await kb_search("向量数据库"))["results"]) == shared
+            result = await kb_search("向量数据库")
+            assert result["citations"][0]["chunk_id"] == hits[0]["chunk_id"]
         finally:
             current_user.reset(token)
     assert (await client.delete(url)).is_success
@@ -101,17 +100,6 @@ async def test_milvus_recovery(client, db_session, monkeypatch):
     assert await svc.recover() == 0
 
 
-async def test_milvus_migration_preserves_ids(db_session, monkeypatch):
-    monkeypatch.setattr(settings, "kb_backend", "postgres")
-    await KBService(db_session).add_document("旧文档", "数据库检索")
-    old_id = await db_session.scalar(select(Chunk.id))
-    monkeypatch.setattr(settings, "kb_backend", "milvus")
-    svc = IndexService(db_session)
-    assert await svc.migrate() == 1
-    assert await svc.migrate() == 0
-    assert (await get_retriever().search("数据库"))[0]["chunk_id"] == old_id
-
-
 async def test_batched_document_and_retry(db_session, monkeypatch):
     calls = 0
     async def fail_second(texts):
@@ -146,37 +134,29 @@ async def test_retrieval_corpus(db_session, monkeypatch):
     monkeypatch.setattr(settings, "embedding_api_key", "")
     docs = Path(__file__).resolve().parents[2] / "eval_data" / "docs"
     cases = yaml.safe_load(CASES_PATH.read_text(encoding="utf8"))
-    scores = {}
-    for backend in ("postgres", "milvus"):
-        monkeypatch.setattr(settings, "kb_backend", backend)
-        svc = KBService(db_session)
-        if backend == "postgres":
-            for path in sorted(docs.glob("*.md")):
-                await svc.add_document(path.stem, path.read_text(encoding="utf8"))
-        else:
-            await IndexService(db_session).migrate()
-        rows = await eval_mode("bm25", build(["bm25"])["bm25"], cases)
-        assert not [row for row in rows if "error" in row]
-        counts = summarize(rows)
-        print(backend, counts, [(row["id"], row["top5"]) for row in rows if not row["first_rank"]])
-        scores[backend] = counts
-    assert scores["milvus"]["hit5"] >= scores["postgres"]["hit5"]
-    assert scores["milvus"]["hit1"] >= scores["postgres"]["hit1"]
+    svc = KBService(db_session)
+    for path in sorted(docs.glob("*.md")):
+        await svc.add_document(path.stem, path.read_text(encoding="utf8"))
+    rows = await eval_mode("bm25", build(["bm25"])["bm25"], cases)
+    assert not [row for row in rows if "error" in row]
+    # 切换前的 33 题基线，首位命中 29 题，前五命中全部。
+    counts = summarize(rows)
+    assert counts["hit5"] == 1
+    assert counts["hit1"] >= 29 / 33
 
 
-async def test_revoked_while_reranking(db_session, monkeypatch):
+async def test_deleted_while_reranking(db_session, monkeypatch):
     svc = KBService(db_session)
     doc = await svc.add_document("资料", "数据库")
-    await svc.share(doc["id"], True)
 
-    async def revoke(query, hits, top_n):
+    async def remove_document(query, hits, top_n):
         assert len(hits) == 1
-        await svc.share(doc["id"], False)
+        await svc.delete_document(doc["id"])
         return hits
 
-    monkeypatch.setattr("app.modules.knowledge.retrieval.reranked_retriever.rerank", revoke)
+    monkeypatch.setattr("app.modules.knowledge.retrieval.reranked_retriever.rerank", remove_document)
     from app.modules.knowledge.retrieval.factory import build_retriever
-    retriever = build_retriever("hybrid", shared_only=True, rerank=True)
+    retriever = build_retriever("hybrid", rerank=True)
     assert await retriever.search("数据库") == []
 
 

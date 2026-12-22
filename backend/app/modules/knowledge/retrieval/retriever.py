@@ -6,9 +6,6 @@ from typing import Protocol, runtime_checkable
 
 import jieba
 
-from app.db.session import SessionLocal
-from ..repository import KBRepository
-
 
 @runtime_checkable
 class Retriever(Protocol):
@@ -89,24 +86,3 @@ class BM25Scorer:
              "content": ch["content"], "score": round(s, 4)}
             for s, ch in scored[:top_k]
         ]
-
-
-class BM25Retriever:
-    """旧 PostgreSQL 后端的全量内存索引。"""
-
-    def __init__(self, *, shared_only=False):
-        self.shared_only = shared_only
-        self._scorer = None
-
-    def mark_dirty(self):
-        self._scorer = None
-
-    async def search(self, query: str, top_k: int = 5):
-        if self._scorer is None:
-            async with SessionLocal() as db:
-                rows = await KBRepository(db).list_bm25_chunks(shared_only=self.shared_only)
-            self._scorer = BM25Scorer(rows)
-        return self._scorer.rank(query, top_k)
-
-
-bm25_retriever = BM25Retriever()

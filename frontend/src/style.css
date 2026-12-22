@@ -7,6 +7,9 @@
    3. 加深色只需在下方追加 html[data-theme="dark"] 覆盖同名变量
    ============================================================ */
 :root {
+    --theme-light: #fff;
+    --theme-dark: #222222;
+    --settings-canvas: #efefef;
     --accent-hover: #2563eb;
     /* 表面：层级越靠前越亮 */
     --bg:                #fff;
@@ -73,6 +76,7 @@
 }
 
 html[data-theme="dark"] {
+    --settings-canvas: #111111;
     --bg: #191919;
     --bg-sunken: #111111;
     --bg-raised: #222222;

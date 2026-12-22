@@ -137,7 +137,8 @@ function endSwipe(event: PointerEvent) {
 }
 
 const labels: Record<string, string> = {
-  search_agent: '联网搜索',
+  tavily_search: '网络搜索',
+  search_agent: '深入搜索',
   weather_agent: '分析天气',
   get_weather: '查询天气',
   kb_search: '检索知识库',

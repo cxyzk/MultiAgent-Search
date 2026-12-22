@@ -33,7 +33,10 @@ def document(rows):
                 lines.append(f"{r.name}：{r.value}")
         if lines:
             parts.append("\n".join([title, *lines]))
-    return Document(text="\n\n".join(filter(None, parts)), revision=revision)
+    return Document(
+        text="\n\n".join(filter(None, parts)), revision=revision,
+        updated_at=max((r.updated_at for r in rows), default=None),
+    )
 
 
 class PersonalMemoryService:

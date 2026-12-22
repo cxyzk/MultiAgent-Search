@@ -1,6 +1,6 @@
 from sqlalchemy.dialects.postgresql import JSONB
 from datetime import datetime
-from sqlalchemy import CheckConstraint, Integer, DateTime, Identity, ForeignKey, Index, String, Text, LargeBinary, func
+from sqlalchemy import CheckConstraint, Integer, DateTime, Identity, ForeignKey, Index, String, Text, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -146,7 +146,6 @@ class Document(Base):
     """知识库文档"""
     __tablename__ = "documents"
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    is_shared: Mapped[bool] = mapped_column(default=False, server_default="false")
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     title: Mapped[str] = mapped_column(String(256))
     source: Mapped[str | None] = mapped_column(String(256))
@@ -163,18 +162,6 @@ class DocumentIndex(Base):
     vector_count: Mapped[int]
     vector_model: Mapped[str] = mapped_column(String(256))
     vector_collection: Mapped[str] = mapped_column(String(128))
-    legacy: Mapped[bool]
-
-
-class Chunk(Base):
-    __tablename__ = "chunks"
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    document_id: Mapped[str] = mapped_column(String(64), ForeignKey("documents.id", ondelete="CASCADE"))
-    seq: Mapped[int] = mapped_column()
-    content: Mapped[str] = mapped_column(Text)
-    embedding: Mapped[bytes | None] = mapped_column(LargeBinary)
-
-    __table_args__ = (Index("idx_chunk_doc", "document_id"),)
 
 
 class LlmCall(Base):

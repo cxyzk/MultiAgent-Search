@@ -28,7 +28,7 @@ DEFAULT_MODES = ["bm25", "bm25+rerank", "embedding", "hybrid"]
 
 def build(modes: list[str]) -> dict:
     return {
-        mode: build_retriever(mode.split("+")[0], shared_only=False, rerank=mode.endswith("+rerank"))
+        mode: build_retriever(mode.split("+")[0], rerank=mode.endswith("+rerank"))
         for mode in modes
     }
 

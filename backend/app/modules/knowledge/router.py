@@ -4,7 +4,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from app.core.schemas import OkResponse
 from .deps import KBServiceDep
 from .schemas import (
-    DocumentDetail, DocumentItem, DocumentUploadResponse, SearchRequest, SearchResponse, Sharing,
+    DocumentDetail, DocumentItem, DocumentUploadResponse, SearchRequest, SearchResponse,
 )
 from .service import InvalidDocument
 
@@ -46,13 +46,6 @@ async def get_document(doc_id: str, svc: KBServiceDep):
     if doc is None:
         raise HTTPException(404, "文档不存在")
     return doc
-
-
-@router.patch("/documents/{doc_id}/sharing", response_model=OkResponse)
-async def share_document(doc_id: str, body: Sharing, svc: KBServiceDep):
-    if not await svc.share(doc_id, body.is_shared):
-        raise HTTPException(404, "文档不存在")
-    return {"ok": True}
 
 
 @router.delete("/documents/{doc_id}", response_model=OkResponse)

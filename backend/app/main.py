@@ -33,11 +33,10 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("Skill 功能已关闭")
 
-    if settings.kb_backend == "milvus":
-        try:
-            await milvus.start()
-        except IndexUnavailable:
-            logger.warning("Milvus 未就绪，知识库下次操作时重连")
+    try:
+        await milvus.start()
+    except IndexUnavailable:
+        logger.warning("Milvus 未就绪，知识库下次操作时重连")
     try:
         yield
     finally:

@@ -1,7 +1,8 @@
 - id: vague_search_001
   question: "帮我搜索一下最近的热门消息"
   expect:
-    subagents: ["search_agent"]       # 应该派谁
+    subagents: []
+    required_tools: ["tavily_search"]
     max_tool_calls: 2                 # 调度预算（你调优后应该是 1，留点余量）
     must_contain: ["来源", "http"]    # 回答里该出现的东西
     max_latency_s: 30
