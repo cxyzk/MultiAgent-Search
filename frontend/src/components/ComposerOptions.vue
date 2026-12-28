@@ -3,6 +3,7 @@ import {computed, nextTick, onUnmounted, ref} from 'vue'
 import {hapticTap} from '../utils/haptic'
 import ThinkingIcon from './ThinkingIcon.vue'
 import SearchIcon from './SearchIcon.vue'
+import {t} from '../i18n'
 
 const deepThink = defineModel<boolean>('deepThink', {required: true})
 const preferWebSearch = defineModel<boolean>('preferWebSearch', {required: true})
@@ -14,10 +15,10 @@ const availableHeight = ref(0)
 let trigger: HTMLButtonElement | null = null
 
 const options = computed(() => open.value === 'tools'
-  ? [{id: 'search', title: '网络搜索', detail: '从网上获取答案', checked: preferWebSearch.value}]
+  ? [{id: 'search', title: t('composer.webSearch'), detail: t('composer.webSearchDesc'), checked: preferWebSearch.value}]
   : [
-    {id: 'deep', title: '推理', detail: '先分析问题再回答', checked: deepThink.value},
-    {id: 'fast', title: '快速', detail: '立即回答', checked: !deepThink.value},
+    {id: 'deep', title: t('composer.mode.deep'), detail: t('composer.mode.deepDesc'), checked: deepThink.value},
+    {id: 'fast', title: t('composer.mode.fast'), detail: t('composer.mode.fastDesc'), checked: !deepThink.value},
   ])
 
 function measure() {
@@ -89,38 +90,38 @@ function clearSearchPreference() {
   <div ref="root" class="options" @keydown.esc.stop="close(true)"
        @pointerdown="keepInputFocus" @mousedown="keepInputFocus">
     <button ref="toolsButton" type="button" class="trigger"
-            :aria-expanded="open === 'tools'" aria-label="工具" title="工具"
+            :aria-expanded="open === 'tools'" :aria-label="t('composer.tools')" :title="t('composer.tools')"
             @click="toggle('tools', $event)">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M3 7h2m7 0h9M3 17h9m7 0h2"/>
         <circle cx="8.5" cy="7" r="3.5"/><circle cx="15.5" cy="17" r="3.5"/>
       </svg>
-      <span v-if="!preferWebSearch">工具</span>
+      <span v-if="!preferWebSearch">{{ t('composer.tools') }}</span>
     </button>
     <div v-if="preferWebSearch" class="search-chip">
       <SearchIcon aria-hidden="true"/>
-      网络搜索
-      <button type="button" aria-label="恢复按需联网" title="恢复按需联网" @click="clearSearchPreference">
+      {{ t('composer.webSearch') }}
+      <button type="button" :aria-label="t('composer.resetSearch')" :title="t('composer.resetSearch')" @click="clearSearchPreference">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg>
       </button>
     </div>
     <button type="button" class="trigger mode-button" :aria-expanded="open === 'mode'"
-            :aria-label="deepThink ? '回答模式：推理' : '回答模式：快速'"
-            :title="deepThink ? '推理' : '快速'"
+            :aria-label="deepThink ? t('composer.mode.deepAria') : t('composer.mode.fastAria')"
+            :title="deepThink ? t('composer.mode.deep') : t('composer.mode.fast')"
             @click="toggle('mode', $event)">
       <ThinkingIcon v-if="deepThink" aria-hidden="true"/>
       <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 4 14h7l-.5 8L20 10h-7Z"/></svg>
-      <span>{{ deepThink ? '推理' : '快速' }}</span>
+      <span>{{ deepThink ? t('composer.mode.deep') : t('composer.mode.fast') }}</span>
     </button>
 
     <div v-if="open" ref="panel" class="panel" :class="open" role="group"
-         :aria-label="open === 'mode' ? '回答模式' : '工具'"
+         :aria-label="open === 'mode' ? t('composer.mode') : t('composer.tools')"
          :style="{maxHeight: availableHeight + 'px'}">
       <div v-if="open === 'mode'" class="hint">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/>
         </svg>
-        推理适合复杂问题，耗时较长。
+        {{ t('composer.mode.hint') }}
       </div>
       <button v-for="item in options" :key="item.id" type="button" class="choice"
               :role="item.id === 'search' ? 'switch' : undefined"

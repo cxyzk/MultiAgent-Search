@@ -7,7 +7,7 @@ from app.core.context import current_user
 from app.db.models import User
 from app.db.session import get_session_factory
 from .service import AuthService
-from .tokens import decode
+from .utils.tokens import decode
 
 COOKIE = "mas_access"
 REFRESH = "mas_refresh"

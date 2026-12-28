@@ -9,15 +9,15 @@
             v-model="value"
             class="dlg-input"
             :maxlength="limit"
-            aria-label="对话名称"
+            :aria-label="t('chat.renamePlaceholderAria')"
             aria-describedby="rename-count"
             autocomplete="off"
         />
         <div id="rename-count">{{ value.length }}/{{ limit }}</div>
         <div class="dlg-actions">
-          <button type="button" @click="$emit('cancel')">取消</button>
+          <button type="button" @click="$emit('cancel')">{{ t('common.cancel') }}</button>
           <button type="submit" :disabled="!canSubmit">
-            {{ confirmText || '确定' }}
+            {{ confirmText || t('common.confirm') }}
           </button>
         </div>
       </form>
@@ -27,6 +27,7 @@
 
 <script setup lang="ts">
 import {computed, nextTick, ref, watch} from 'vue'
+import {t} from '../i18n'
 
 const props = defineProps<{
   open: boolean

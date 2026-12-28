@@ -38,11 +38,11 @@
                   @touchend.passive="onItemTouchEnd"
                   @touchcancel.passive="onItemTouchEnd"
               >
-                <span class="session-title">{{ s.title || '新会话' }}</span>
+                <span class="session-title">{{ s.title || t('chat.newSession') }}</span>
                 <button
                     class="more-btn"
                     type="button"
-                    aria-label="更多操作"
+                    :aria-label="t('chat.moreActions')"
                     aria-haspopup="menu"
                     :aria-expanded="menu.visible && menu.session?.id === s.id"
                     @click.stop="toggleMenu($event, s)"
@@ -66,7 +66,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                 <path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
               </svg>
-              <span>设置</span>
+              <span>{{ t('chat.settings') }}</span>
             </button>
             <button class="account-menu-item" type="button" role="menuitem" @click="onLogout">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -74,13 +74,13 @@
                 <path d="M15.5 8.5 19 12l-3.5 3.5"/>
                 <path d="M19 12H9.5"/>
               </svg>
-              <span>退出登录</span>
+              <span>{{ t('chat.logout') }}</span>
             </button>
           </div>
         </Transition>
         <button
             class="account-card"
-            :aria-label="'账号菜单 · ' + account.display_name"
+            :aria-label="t('chat.accountMenu', { name: account.display_name })"
             type="button"
             aria-haspopup="menu"
             :aria-expanded="accountMenu"
@@ -97,7 +97,7 @@
             <circle cx="19" cy="12" r="1.7"/>
           </svg>
         </button>
-        <button class="compose-btn" type="button" title="新建会话" aria-label="新建会话" @click="createSession">
+        <button class="compose-btn" type="button" :title="t('chat.createSession')" :aria-label="t('chat.createSession')" @click="createSession">
           <NewChatIcon/>
         </button>
       </div>
@@ -107,7 +107,7 @@
           v-if="!isMobile"
           class="collapse-btn"
           type="button"
-          :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          :title="sidebarCollapsed ? t('chat.expandSidebar') : t('chat.collapseSidebar')"
           @click="sidebarCollapsed = !sidebarCollapsed"
       >
         <ViewBoxIcon/>
@@ -123,34 +123,82 @@
             @click.stop
             @contextmenu.prevent
         >
-          <div class="menu-item" role="menuitem" @click="onRename">重命名</div>
-          <div class="menu-item danger" role="menuitem" @click="onDelete">删除</div>
+          <div class="menu-item" role="menuitem" @click="onRename">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+            </svg>
+            <span>{{ t('chat.rename') }}</span>
+          </div>
+          <div class="menu-item danger" role="menuitem" @click="onDelete">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 7h16"/>
+              <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+              <path d="M6.5 7 7.4 19.1A1.5 1.5 0 0 0 8.9 20.5h6.2a1.5 1.5 0 0 0 1.5-1.4L17.5 7"/>
+              <path d="M10 11v6"/>
+              <path d="M14 11v6"/>
+            </svg>
+            <span>{{ t('common.delete') }}</span>
+          </div>
         </div>
       </Teleport>
     </aside>
 
     <div class="app-body" :inert="isMobile && (drawerOpen || !!route.meta.settings)">
       <header class="app-header">
-        <!-- 移动端：打开侧边栏抽屉 -->
+        <!-- 移动端：悬浮毛玻璃菜单按钮 -->
         <button
             v-if="isMobile"
-            class="drawer-toggle"
+            class="drawer-toggle glass-pill"
             type="button"
-            aria-label="打开菜单"
+            :aria-label="t('chat.openMenu')"
             @click="drawerOpen = true"
         >
           <MobileMenuIcon/>
         </button>
-        <div class="session-title">{{ sessionTitle }}</div>
-        <div v-if="sessionId" class="header-meta">
+        <div v-if="!isMobile" class="session-title">{{ sessionTitle }}</div>
+        <div v-if="!isMobile && sessionId" class="header-meta">
           <span class="status-dot" :class="connected ? 'on' : 'off'"></span>
-          <span>{{ connected ? '已连接' : '未连接' }}</span>
-          <span v-if="!isMobile" class="session-id">#{{ sessionId }}</span>
+          <span>{{ connected ? t('chat.connected') : t('chat.disconnected') }}</span>
+          <span class="session-id">#{{ sessionId }}</span>
+        </div>
+        <!-- 移动端：右侧悬浮毛玻璃胶囊（新建会话 + 当前会话操作） -->
+        <div v-if="isMobile" class="mobile-top-actions glass-pill">
+          <button
+              class="mobile-top-btn"
+              type="button"
+              :title="t('chat.createSession')"
+              :aria-label="t('chat.createSession')"
+              @click="createSession"
+          >
+            <NewChatIcon/>
+          </button>
+          <button
+              v-if="currentSession"
+              class="mobile-top-btn"
+              type="button"
+              :aria-label="t('chat.moreActions')"
+              aria-haspopup="menu"
+              :aria-expanded="menu.visible && menu.session?.id === currentSession.id"
+              @click.stop="toggleMenu($event, currentSession)"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="12" cy="5.5" r="1.8"/>
+              <circle cx="12" cy="12" r="1.8"/>
+              <circle cx="12" cy="18.5" r="1.8"/>
+            </svg>
+          </button>
         </div>
       </header>
       <div class="chat-app" :class="{'chat-app-empty': emptyChat}">
         <main ref="listEl" class="message-list">
           <div ref="innerEl" class="message-inner">
+            <p v-if="loadingOlder" class="history-status" role="status">{{ t('chat.loadingOlder') }}</p>
+            <p v-else-if="olderError" class="history-status" role="alert">
+              {{ t('chat.loadOlderFailed') }}
+              <button type="button" @click="loadOlder">{{ t('common.retry') }}</button>
+            </p>
             <ChatBubble v-for="m in visibleMessages" :key="m.id" :msg="m" :mobile="isMobile"
                         :trace="m.taskId && m.kind !== 'user' ? taskTraces.get(m.taskId) : undefined"
                         @preview="onPreview" @load-trace="loadTrace" @resize-thinking="preserveReadingPosition">
@@ -161,7 +209,7 @@
                        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M3 5v6h6M3 11a9 9 0 1 1 2.4 7.2"/>
                   </svg>
-                  {{ retrying ? '提交中…' : connected ? '重新生成' : '等待连接' }}
+                  {{ retrying ? t('chat.retrying') : connected ? t('chat.regenerate') : t('chat.waitingConnection') }}
                 </button>
               </template>
             </ChatBubble>
@@ -175,7 +223,7 @@
         <form class="input-bar" :style="{'--scroll-gutter': scrollGutter + 'px'}" @submit.prevent="handleSend">
           <button v-if="!stickToBottom && !emptyChat" type="button" class="jump-bottom"
                   :class="{ 'is-running': running }"
-                  title="回到底部" aria-label="回到底部" @click="scrollToBottom">
+                  :title="t('chat.scrollToBottom')" :aria-label="t('chat.scrollToBottom')" @click="scrollToBottom">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="1.8"
                     stroke-linecap="round" stroke-linejoin="round"/>
@@ -184,7 +232,7 @@
           <textarea
               v-model="input"
               class="chat-input"
-              placeholder="给 multiagent 发送消息"
+              :placeholder="t('chat.inputPlaceholder')"
               :disabled="!!sessionId && !connected"
               rows="2"
               @keydown.enter="onComposerEnter"
@@ -196,8 +244,8 @@
             <button v-if="running"
                 class="send-btn"
                 type="button"
-                :aria-label="stopping ? '正在停止' : '停止生成'"
-                :title="stopping ? '正在停止' : '停止生成'"
+                :aria-label="stopping ? t('chat.stopping') : t('chat.stopGenerating')"
+                :title="stopping ? t('chat.stopping') : t('chat.stopGenerating')"
                 :disabled="stopping || !activeTask"
                 @click="handleStop"
             >
@@ -206,7 +254,7 @@
             <button v-else
                 class="send-btn"
                 type="submit"
-                aria-label="发送"
+                :aria-label="t('chat.send')"
                 :disabled="!input.trim() || (!!sessionId && !connected)"
             >
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"
@@ -221,24 +269,22 @@
     </div>
     <PromptDialog
         :open="renameDialog.open"
-        title="重命名此对话"
+        :title="t('chat.renameDialogTitle')"
         :initial="renameDialog.session?.title || ''"
-        confirm-text="重命名"
+        :confirm-text="t('chat.rename')"
         @confirm="onRenameConfirm"
         @cancel="renameDialog.open = false"
     />
     <ConfirmDialog
         :open="deleteDialog.open"
-        title="要删除对话吗？"
-        :message="`「${deleteDialog.session?.title || '新会话'}」中的所有提问和回答都将从历史记录中删除。\n此操作无法撤销。`"
-        confirm-text="删除"
+        :title="t('chat.deleteDialogTitle')"
+        :message="t('chat.deleteDialogMsg', { title: deleteDialog.session?.title || t('chat.newSession') })"
+        :confirm-text="t('common.delete')"
         @confirm="onDeleteConfirm"
         @cancel="deleteDialog.open = false"
     />
-    <SettingsPanel v-if="route.meta.settings" :account="account" :mobile="isMobile" :drawer-open="drawerOpen"
-                   @open-menu="drawerOpen = true"
-                   v-model:deep-think="deepThink" v-model:ctrl-enter="ctrlEnter"
-                   @close="closeSettings"/>
+    <RouterView v-if="route.meta.settings" :account="account" :mobile="isMobile" :drawer-open="drawerOpen"
+                @open-menu="drawerOpen = true"/>
     <HtmlPreview :open="preview.open" :code="preview.code" @close="preview.open = false"/>
 
   </div>
@@ -247,12 +293,14 @@
 
 
 <script setup lang="ts">
-import type {Account} from '../api/auth'
+import type {Account} from '../api'
 const props = defineProps<{account: Account}>()
 const emit = defineEmits<{logout: []}>()
 import {ref, computed, watch, nextTick, onMounted, onUnmounted} from 'vue'
-import {fetchMessages, fetchSessions, fetchTasks, submitTask, deleteSession, renameSession, retryTask, stopTask} from '../api/session'
-import type {SessionItem} from '../api/session'
+import {t} from '../i18n'
+import {fetchMessages, fetchSessions, fetchTasks, submitTask, deleteSession, renameSession, retryTask, stopTask} from '../api'
+import type {SessionMessage} from '../api'
+import type {SessionItem} from '../api'
 import Toast from '../components/Toast.vue'
 import {toast} from '../composables/useToast'
 import {useChatStream} from '../composables/useChatStream'
@@ -265,8 +313,7 @@ import HtmlPreview from '../components/HtmlPreview.vue'
 import NewChatIcon from '../components/NewChatIcon.vue'
 import MobileMenuIcon from '../components/MobileMenuIcon.vue'
 import {useRoute, useRouter} from 'vue-router'
-import SettingsPanel from '../components/SettingsPanel.vue'
-import {settingsMobileQuery} from '../settings'
+import {ctrlEnter, settingsMobileQuery} from '../config/settings'
 import ComposerOptions from '../components/ComposerOptions.vue'
 
 const messages = ref<ChatMessage[]>([])
@@ -277,9 +324,6 @@ const deepThink = ref(localStorage.getItem('tool_deep_think') === '1')
 watch(deepThink, (v) => localStorage.setItem('tool_deep_think', v ? '1' : '0'))
 
 const preferWebSearch = ref(false)
-
-const ctrlEnter = ref(localStorage.getItem('send_ctrl_enter') === '1')
-watch(ctrlEnter, v => localStorage.setItem('send_ctrl_enter', v ? '1' : '0'))
 
 function onComposerEnter(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229 || event.shiftKey || event.altKey) return
@@ -337,11 +381,12 @@ const retrying = ref(false)
 const historyLoading = ref(false)
 const emptyChat = computed(() => !historyLoading.value && visibleMessages.value.length === 0 && !notice.value)
 // 空会话欢迎语：每次新建 / 切换会话随机换一句，且不与上一句重复
-const EMPTY_HINTS = ['今天有什么安排？', '今天想聊点什么？', '我们从哪里开始？', '随时可以开始。']
-const emptyHint = ref(EMPTY_HINTS[Math.floor(Math.random() * EMPTY_HINTS.length)])
+const EMPTY_HINT_KEYS = ['chat.empty.0', 'chat.empty.1', 'chat.empty.2', 'chat.empty.3'] as const
+const emptyHintIdx = ref(Math.floor(Math.random() * EMPTY_HINT_KEYS.length))
+const emptyHint = computed(() => t(EMPTY_HINT_KEYS[emptyHintIdx.value]!))
 function pickEmptyHint(): void {
-  const others = EMPTY_HINTS.filter(hint => hint !== emptyHint.value)
-  emptyHint.value = others[Math.floor(Math.random() * others.length)]
+  const next = (emptyHintIdx.value + 1 + Math.floor(Math.random() * (EMPTY_HINT_KEYS.length - 1))) % EMPTY_HINT_KEYS.length
+  emptyHintIdx.value = next
 }
 const route = useRoute()
 const router = useRouter()
@@ -352,9 +397,11 @@ function openSettings() {
   if (route.meta.settings) return
   void router.push({name: 'settings', params: {section: isMobile.value ? '' : 'general'}, state: {fromChat: true}})
 }
-function closeSettings() {
-  if (window.history.state?.fromChat) router.go(window.history.state.fromList ? -2 : -1)
-  else void router.replace('/')
+function onGlobalKeydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ',') {
+    e.preventDefault()
+    openSettings()
+  }
 }
 const accountMenu = ref(false)
 // ★ HTML 预览抽屉：哪段代码在跑。code 为空 = 从没打开过
@@ -394,8 +441,11 @@ function onHistoryChange(): void {
 // ★ 侧边栏的会话列表
 const sessions = ref<SessionItem[]>([])
 // 已有会话在列表还没拉回来 / 历史还没加载时不要显示"新会话"，避免刷新时闪错标题
+const currentSession = computed(() =>
+  sessionId.value ? sessions.value.find(s => s.id === sessionId.value) ?? null : null
+)
 const sessionTitle = computed(() => {
-  if (!sessionId.value) return '新会话'
+  if (!sessionId.value) return t('chat.newSession')
   return sessions.value.find(s => s.id === sessionId.value)?.title || ''
 })
 
@@ -416,14 +466,14 @@ const sessionGroups = computed(() => {
   // Map 保持插入顺序 —— sessions 本身已按 updated_at 倒序，分组不会乱
   const buckets = new Map<string, SessionItem[]>()
   for (const s of sessions.value) {
-    const t = parse(s.updated_at)
+    const date = parse(s.updated_at)
     let label: string
-    if (Number.isNaN(t.getTime())) label = '更早'
-    else if (t >= dayStart) label = '今天'
-    else if (t >= yesterday) label = '昨天'
-    else if (t >= weekAgo) label = '7天内'
-    else if (t >= monthAgo) label = '30天内'
-    else label = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`
+    if (Number.isNaN(date.getTime())) label = t('chat.group.earlier')
+    else if (date >= dayStart) label = t('chat.group.today')
+    else if (date >= yesterday) label = t('chat.group.yesterday')
+    else if (date >= weekAgo) label = t('chat.group.week')
+    else if (date >= monthAgo) label = t('chat.group.month')
+    else label = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 
     const arr = buckets.get(label)
     if (arr) arr.push(s)
@@ -601,10 +651,10 @@ async function onRenameConfirm(title: string): Promise<void> {
     sessions.value = sessions.value.map((item) =>
       item.id === s.id ? {...item, title: savedTitle} : item,
     )
-    toast.success('已重命名')
+    toast.success(t('chat.toast.renamed'))
   } catch (e) {
     console.error('重命名失败', e)
-    toast.error('重命名失败')
+    toast.error(t('chat.toast.renameFailed'))
   }
 }
 
@@ -623,11 +673,11 @@ async function onDeleteConfirm(): Promise<void> {
     await deleteSession(s.id)
   } catch (e) {
     console.error('删除会话失败', e)
-    toast.error('删除失败')
+    toast.error(t('chat.toast.deleteFailed'))
     return
   }
   sessions.value = sessions.value.filter((x) => x.id !== s.id)
-  toast.success('会话已删除')
+  toast.success(t('chat.toast.deleted'))
   if (s.id === sessionId.value) {
     const next = sessions.value[0]
     switchSession(next?.id ?? null, true)
@@ -856,6 +906,10 @@ function switchSession(id: string | null, replace = false): void {
   retrying.value = false
   sessionId.value = id
   historyLoading.value = Boolean(id)
+  historyCursor.value = null
+  historyHasMore.value = false
+  loadingOlder.value = false
+  olderError.value = false
   // 立刻清掉上一个会话的界面状态。否则在 restoreHistory 返回之前，
   // 旧会话的消息还挂在屏幕上，看起来像"切不过去"。
   messages.value = []
@@ -867,6 +921,48 @@ function switchSession(id: string | null, replace = false): void {
   running.value = false
   if (id) connect(id)
   else disconnect()
+}
+
+const historyCursor = ref<number | null>(null)
+const historyHasMore = ref(false)
+const loadingOlder = ref(false)
+const olderError = ref(false)
+
+function toChatMessages(data: SessionMessage[], options: {
+  activeTask?: string
+  failedTask?: string
+} = {}): ChatMessage[] {
+  const traced = new Set(data.filter(m => m.has_trace && m.task_id).map(m => m.task_id))
+  const answered = new Set(data.filter(m => m.role === 'assistant').map(m => m.task_id))
+  const history: ChatMessage[] = []
+  for (const m of data) {
+    // 回答落库早于任务完成，运行中只显示流式气泡。
+    if (m.role === 'assistant' && m.task_id === options.activeTask) continue
+    const hasTrace = Boolean(m.task_id && traced.has(m.task_id))
+    const taskStatus = m.task_status ?? undefined
+    history.push({
+      id: m.id,
+      messageId: m.id,
+      kind: m.role,
+      text: m.content,
+      taskId: m.task_id ?? undefined,
+      taskStatus,
+      hasTrace: m.role === 'assistant' && hasTrace,
+      reasoning: m.reasoning || undefined,
+      reasoningSeconds: m.usage?.thinking_ms
+          ? Math.max(1, Math.round(m.usage.thinking_ms / 1000))
+          : undefined,
+      usage: m.usage || undefined,
+      stopped: m.stopped,
+    })
+    if (m.role === 'user' && m.task_id && hasTrace && !answered.has(m.task_id)
+        && m.task_id !== options.activeTask && m.task_id !== options.failedTask) {
+      history.push({
+        id: -m.id, kind: 'assistant', text: '', taskId: m.task_id, hasTrace, taskStatus,
+      })
+    }
+  }
+  return history
 }
 
 async function restoreHistory() {
@@ -883,52 +979,39 @@ async function restoreHistory() {
     // 任务可能在两次查询之间刚完成，补取缺失的最终回答。
     const latest = tasks[0]
     const missingAnswer = latest?.status === 'done'
-        && !initial.some(m => m.task_id === latest.id && m.role === 'assistant')
-    const missingQuestion = latest && !initial.some(m => m.task_id === latest.id && m.role === 'user')
-    const data = missingAnswer || missingQuestion ? await fetchMessages(target) : initial
+        && !initial.items.some(m => m.task_id === latest.id && m.role === 'assistant')
+    const missingQuestion = latest && !initial.items.some(m => m.task_id === latest.id && m.role === 'user')
+    const page = missingAnswer || missingQuestion ? await fetchMessages(target) : initial
+    const data = page.items
     // 期间又切了会话 → 这次结果作废，否则会用旧会话的内容覆盖新会话
     if (target !== sessionId.value || version !== historyVersion || request !== restoreRequest) return
     activeTask.value = tasks.find(t => t.status === 'running')?.id ?? ''
     running.value = Boolean(activeTask.value)
-    // 历史接口在提问上标记轨迹。按任务配对，避免中断的轨迹落到下一轮回答上。
-    const statuses = new Map(tasks.map(t => [t.id, t.status]))
-    const traced = new Set(data.filter(m => m.has_trace && m.task_id).map(m => m.task_id))
-    const answered = new Set(data.filter(m => m.role === 'assistant').map(m => m.task_id))
     const stopped = latest?.status === 'interrupted'
         && (latest.interrupt_reason === 'user_stop' || latest.error === '已停止')
     const failed = latest?.status === 'error' || (latest?.status === 'interrupted' && !stopped)
-    const history: ChatMessage[] = []
-    for (const m of data) {
-      // 回答落库早于任务完成，运行中只显示流式气泡。
-      if (m.role === 'assistant' && m.task_id === activeTask.value) continue
-      const hasTrace = Boolean(m.task_id && traced.has(m.task_id))
-      const taskStatus = m.task_id ? statuses.get(m.task_id) : undefined
-      history.push({
-        id: history.length,
-        kind: m.role,
-        text: m.content,
-        taskId: m.task_id ?? undefined,
-        taskStatus,
-        hasTrace: m.role === 'assistant' && hasTrace,
-        reasoning: m.reasoning || undefined,
-        reasoningSeconds: m.usage?.thinking_ms
-            ? Math.max(1, Math.round(m.usage.thinking_ms / 1000))
-            : undefined,
-        usage: m.usage || undefined,
-        stopped: m.stopped,
-      })
-      if (m.role === 'user' && m.task_id && hasTrace && !answered.has(m.task_id)
-          && m.task_id !== activeTask.value && !(failed && m.task_id === latest.id)) {
-        history.push({id: history.length, kind: 'assistant', text: '', taskId: m.task_id, hasTrace, taskStatus})
-      }
-    }
+    const traced = new Set(data.filter(m => m.has_trace && m.task_id).map(m => m.task_id))
+    const answered = new Set(data.filter(m => m.role === 'assistant').map(m => m.task_id))
+    const history = toChatMessages(data, {
+      activeTask: activeTask.value,
+      failedTask: failed ? latest.id : undefined,
+    })
     if (failed) {
       history.push({
-        id: history.length, kind: 'error', text: latest.error ?? '', taskId: latest.id,
+        id: -1, kind: 'error', text: latest.error ?? '', taskId: latest.id,
         taskStatus: latest.status, hasTrace: traced.has(latest.id) && !answered.has(latest.id),
       })
     }
-    messages.value = history
+    // 重连时保留已经上拉出来的更早消息，只替换最近这一页。
+    const oldest = data[0]?.id
+    const kept = oldest == null ? [] : messages.value.filter(m =>
+      m.messageId != null && m.messageId < oldest && m.kind !== 'error')
+    messages.value = [...kept, ...history]
+    if (!kept.length) {
+      historyCursor.value = page.next_cursor
+      historyHasMore.value = page.has_more
+    }
+    olderError.value = false
     for (const task of tasks) {
       if (task.status === 'running') loadTrace(task.id)
       else if (taskTraces.has(task.id)) loadTrace(task.id, task.status)
@@ -941,7 +1024,7 @@ async function restoreHistory() {
       streamingText.value = ''
       reasoningText.value = ''
     }
-    notice.value = stopped && !data[data.length - 1]?.stopped ? '已停止' : ''
+    notice.value = stopped && !data[data.length - 1]?.stopped ? t('common.stopped') : ''
     retryId.value = failed ? latest.id : ''
     // messages 被整体替换、高度已变，重新贴底
     stickToBottom.value = true
@@ -952,8 +1035,47 @@ async function restoreHistory() {
     // 但切走会话或已有更新的恢复请求时，由它们自己收尾
     if (request === restoreRequest && target === sessionId.value) {
       historyLoading.value = false
+      await fillHistory()
     }
   }
+}
+
+async function loadOlder() {
+  const target = sessionId.value
+  const cursor = historyCursor.value
+  if (!target || cursor == null || !historyHasMore.value || loadingOlder.value || historyLoading.value) return
+  loadingOlder.value = true
+  olderError.value = false
+  const list = listEl.value
+  const previousHeight = list?.scrollHeight ?? 0
+  const previousTop = list?.scrollTop ?? 0
+  try {
+    const page = await fetchMessages(target, cursor)
+    if (target !== sessionId.value) return
+    const known = new Set(messages.value.map(m => m.messageId).filter(id => id != null))
+    const older = toChatMessages(page.items.filter(m => !known.has(m.id)))
+    // 上一页末尾若是未完成的提问，而这一页已经有对应回答，就去掉占位回答。
+    const answered = new Set(messages.value.filter(m => m.kind === 'assistant' && m.text).map(m => m.taskId))
+    messages.value = [
+      ...older.filter(m => !(m.kind === 'assistant' && !m.text && answered.has(m.taskId))),
+      ...messages.value,
+    ]
+    historyCursor.value = page.next_cursor
+    historyHasMore.value = page.has_more
+    await nextTick()
+    if (list) list.scrollTop = previousTop + (list.scrollHeight - previousHeight)
+  } catch {
+    if (target === sessionId.value) olderError.value = true
+  } finally {
+    if (target === sessionId.value) loadingOlder.value = false
+  }
+  if (target === sessionId.value && !olderError.value) await fillHistory()
+}
+
+async function fillHistory() {
+  const list = listEl.value
+  if (!list || !historyHasMore.value || loadingOlder.value) return
+  if (list.scrollHeight <= list.clientHeight + 80) await loadOlder()
 }
 
 // 只重提当前会话的最后一次失败请求，保留输入框里尚未发送的草稿。
@@ -969,7 +1091,7 @@ async function retryLast(): Promise<void> {
   } catch (error) {
     if (page !== navigation) return
     if (isAxiosError(error) && error.response?.status === 409) await restoreHistory()
-    else toast.error('重新生成失败，请稍后重试')
+    else toast.error(t('chat.toast.retryFailed'))
   } finally {
     if (page === navigation) retrying.value = false
   }
@@ -1010,16 +1132,16 @@ async function handleSend(): Promise<void> {
     }
     if (!input.value) input.value = query
     if (missingSession) {
-      toast.error('会话已不存在，请重新发送')
+      toast.error(t('chat.toast.sessionMissing'))
       return
     }
     if (isAxiosError(e) && e.response?.status === 409) {
-      toast.error('当前会话正在生成回答，请稍后再发送')
+      toast.error(t('chat.toast.sessionBusy'))
       if (!activeTask.value) await restoreHistory()
       return
     }
     running.value = Boolean(activeTask.value)
-    push('error', '任务提交失败，请检查后端服务')
+    push('error', t('chat.toast.submitFailed'))
   }
 }
 
@@ -1035,7 +1157,7 @@ async function handleStop(): Promise<void> {
   } catch (e) {
     if (page === navigation && activeTask.value === task) {
       console.error('停止失败', e)
-      toast.error('停止失败，请重试')
+      toast.error(t('chat.toast.stopFailed'))
     }
   } finally {
     if (page === navigation && activeTask.value === task) stopping.value = false
@@ -1055,6 +1177,12 @@ function updateStick(): void {
   const el = listEl.value
   if (!el) return
   stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
+}
+
+function onListScroll(): void {
+  updateStick()
+  const el = listEl.value
+  if (el && el.scrollTop < 80) void loadOlder()
 }
 
 // 用户手动展开思考时保留当前阅读位置，避免列表随高度变化跳到底部。
@@ -1089,7 +1217,7 @@ onMounted(() => {
     if (listEl.value) ro.observe(listEl.value)
   }
   document.addEventListener('scroll', closeMenu, true)
-  listEl.value?.addEventListener('scroll', updateStick, {passive: true})
+  listEl.value?.addEventListener('scroll', onListScroll, {passive: true})
 
   syncMobile(mobileQuery)
   mobileQuery.addEventListener('change', syncMobile)
@@ -1102,6 +1230,7 @@ onMounted(() => {
     else switchSession(null, true)
   })
   document.addEventListener('click', closeMenu)      // ★ 新增
+  window.addEventListener('keydown', onGlobalKeydown)
 })
 
 onUnmounted(() => {
@@ -1109,11 +1238,12 @@ onUnmounted(() => {
   ro?.disconnect()                                   // 停止观察内容高度
   ro = null
   document.removeEventListener('scroll', closeMenu, true)
-  listEl.value?.removeEventListener('scroll', updateStick)
+  listEl.value?.removeEventListener('scroll', onListScroll)
   mobileQuery.removeEventListener('change', syncMobile)
   window.visualViewport?.removeEventListener('resize', syncViewport)
   window.visualViewport?.removeEventListener('scroll', syncViewport)
   document.removeEventListener('click', closeMenu)   // ★ 不移除会泄漏，还会响应已卸载的组件
+  window.removeEventListener('keydown', onGlobalKeydown)
   window.clearTimeout(sessionListScrollTimer)        // 滚动条自动隐藏的计时器
   window.clearTimeout(longPressTimer)                // 长按检测的计时器
   // SSE 连接由 useChatStream 内部的 onUnmounted 自动清理
@@ -1155,7 +1285,9 @@ watch(() => route.path, () => {
   transition: transform .15s, opacity .15s;
 }
 
-.compose-btn:hover { opacity: .85; }
+@media (hover: hover) {
+  .compose-btn:hover { opacity: .85; }
+}
 .compose-btn:active { transform: scale(.94); }
 .compose-btn:focus-visible { outline: 2px solid var(--accent-brand); outline-offset: 2px; }
 @media (min-width: 769px) {
@@ -1580,7 +1712,7 @@ watch(() => route.path, () => {
   line-height: 22px;
   /* 文字色不单独指定，继承全局 body 的 #0f1115 */
   cursor: pointer;
-  margin-right: 8px;
+  margin: 0 8px 3px 0;
   /* 手机长按用来自定义菜单，要压掉系统默认的"选中文字 / 弹上下文菜单" */
   user-select: none;
   -webkit-user-select: none;
@@ -1686,7 +1818,7 @@ watch(() => route.path, () => {
 /* ★ 新增：悬浮菜单 */
 .context-menu {
   position: fixed;
-  min-width: 120px;
+  min-width: 132px;
   padding: 4px;
   background: var(--bg-raised);
   border: 1px solid var(--border);
@@ -1696,6 +1828,9 @@ watch(() => route.path, () => {
 }
 
 .menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 7px 10px;
   border-radius: 6px;
   font-size: 13px;
@@ -1703,16 +1838,14 @@ watch(() => route.path, () => {
   cursor: pointer;
 }
 
-.menu-item:hover {
-  background: var(--bg-hover);
+.menu-item svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 
 .menu-item.danger {
   color: var(--danger);
-}
-
-.menu-item.danger:hover {
-  background: var(--danger-wash-weak);
 }
 
 .menu-item.disabled {
@@ -1720,8 +1853,18 @@ watch(() => route.path, () => {
   cursor: not-allowed;
 }
 
-.menu-item.disabled:hover {
-  background: transparent;
+@media (hover: hover) {
+  .menu-item:hover {
+    background: var(--bg-hover);
+  }
+
+  .menu-item.danger:hover {
+    background: var(--danger-wash-weak);
+  }
+
+  .menu-item.disabled:hover {
+    background: transparent;
+  }
 }
 
 
@@ -1742,6 +1885,19 @@ watch(() => route.path, () => {
 }
 
 /* 内容列：800px 居中（margin auto，不依赖 calc，折叠动画/缩放时都稳） */
+.history-status {
+  margin: 0 0 12px;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: center;
+}
+.history-status button {
+  margin-left: 8px;
+  border: 0;
+  background: none;
+  color: var(--accent-brand);
+  cursor: pointer;
+}
 .message-inner {
   --assistant-content-inset: 8px;
   width: 100%;
@@ -1824,8 +1980,10 @@ watch(() => route.path, () => {
   cursor: pointer;
 }
 
-.jump-bottom:hover {
-  background: var(--bg-hover-strong);
+@media (hover: hover) {
+  .jump-bottom:hover {
+    background: var(--bg-hover-strong);
+  }
 }
 
 .jump-bottom:focus-visible {
@@ -1860,10 +2018,8 @@ watch(() => route.path, () => {
   padding: 14px 16px 8px;
   border: none;
   border-radius: 16px 16px 0 0;
-  font-size: 15px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
-  "PingFang SC", "Hiragino Sans GB",
-  "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  font-size: var(--app-font-size);
+  font-family: inherit;
   line-height: 1.6;
   color: var(--text-1);
   outline: none;
@@ -2048,23 +2204,110 @@ watch(() => route.path, () => {
     height: var(--chat-height, 100dvh);
   }
 
-  /* 页头和输入框占据上下两端，仅消息区随键盘伸缩。 */
+  /* 页头悬浮在顶部，消息区全屏铺开，滚动时从毛玻璃按钮下方穿过 */
   .app-body {
+    position: relative;
     height: 100%;
     min-height: 0;
     overflow: hidden;
   }
 
   .app-header {
-    padding: 0 12px;
-    /* 刘海屏安全区：避免标题被状态栏遮住 */
-    padding-top: env(safe-area-inset-top, 0px);
-    height: calc(52px + env(safe-area-inset-top, 0px));
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 10;
+    height: auto;
+    max-width: none;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 8px;
+    background: transparent;
+    pointer-events: none;
+  }
+
+  /* 顶部柔雾渐变遮罩，参考侧栏底部账号栏的虚影过渡 */
+  .app-header::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 -22px 0;
+    z-index: -1;
+    pointer-events: none;
     background: var(--bg);
+    --fade-mask: linear-gradient(to bottom, #000, rgba(0, 0, 0, .82) 42%, transparent);
+    -webkit-mask-image: var(--fade-mask);
+    mask-image: var(--fade-mask);
+  }
+
+  .glass-pill {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    height: 44px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-raised) 68%, transparent);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid color-mix(in srgb, var(--text-1) 12%, transparent);
+    box-shadow: 0 4px 16px var(--shadow-color-2);
+    color: var(--text-1);
+  }
+
+  .drawer-toggle.glass-pill {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .mobile-top-actions {
+    gap: 2px;
+    padding: 0 4px;
+    flex-shrink: 0;
+  }
+
+  .mobile-top-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-1);
+    cursor: pointer;
+    transition: background-color 0.15s ease, transform 0.1s ease;
+  }
+
+  .mobile-top-btn svg,
+  .mobile-top-btn :deep(svg) {
+    width: 22px;
+    height: 22px;
+  }
+
+  .mobile-top-btn:active {
+    background: color-mix(in srgb, var(--text-1) 12%, transparent);
+    transform: scale(0.95);
+  }
+
+  .drawer-toggle.glass-pill:hover,
+  .drawer-toggle.glass-pill:focus {
+    background: color-mix(in srgb, var(--bg-raised) 68%, transparent);
+  }
+
+  .drawer-toggle.glass-pill:active {
+    background: color-mix(in srgb, var(--bg-raised) 82%, var(--text-1) 8%);
+    transform: scale(0.96);
+  }
+
+  .mobile-top-btn:hover {
+    background: transparent;
   }
 
   .message-inner {
-    padding: 12px;
+    padding: calc(64px + env(safe-area-inset-top, 0px)) 12px 12px;
   }
 
   .message-list {

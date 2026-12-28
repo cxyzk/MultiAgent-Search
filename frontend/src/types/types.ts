@@ -8,8 +8,16 @@ export interface Citation {
   score: number
 }
 
+export interface MemoryUpdate {
+  action: string
+  kind: string
+  name: string
+  value: string
+}
+
 export interface UsageInfo {
   memories?: {kind: string; name: string; value: string; date: string; urls?: string[]; session_id?: string}[] | null
+  memory_updates?: MemoryUpdate[] | null
   calls: number             // 本任务 LLM 调用次数
   prompt_tokens: number
   completion_tokens: number
@@ -22,6 +30,7 @@ export interface UsageInfo {
 
 export interface ChatMessage {
   id: number
+  messageId?: number
   kind: MessageKind
   text: string
   taskId?: string

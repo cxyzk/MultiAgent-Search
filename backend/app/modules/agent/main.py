@@ -1,14 +1,16 @@
 import re
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from app.core.config import settings
 from app.core.tool_schema import tool_schema
-from app.modules.memory.context_builder import HistoryLoader, fit_history, history_budget
-from app.modules.memory.personal import memory_enabled, MEMORY_SCHEMA, memory_tool
-from app.modules.memory.research import RECALL_RESEARCH_SCHEMA, recall_research
-from app.modules.memory.evidence import RECALL_EVIDENCE_SCHEMA, recall_evidence
-from app.modules.skill.loader import skill_registry
-from app.modules.skill.tool import LOAD_SKILL_TOOL_SCHEMA, load_skill
+from app.modules.memory.utils.context import HistoryLoader, fit_history, history_budget
+from app.modules.memory.services.personal import memory_enabled
+from app.modules.memory.tools.personal import MEMORY_SCHEMA, memory_tool
+from app.modules.memory.tools.recall import RECALL_RESEARCH_SCHEMA, recall_research
+from app.modules.memory.tools.recall import RECALL_EVIDENCE_SCHEMA, recall_evidence
+from app.modules.skill import service as skill_service
+from app.modules.skill.tools.load_skill import LOAD_SKILL_TOOL_SCHEMA, load_skill
 from .graph import run_agent_graph
 from .prompts import MAIN_AGENT_PROMPT_TEMPLATE, render
 from .subagents.search import run_search_agent
@@ -35,8 +37,9 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
                          on_token=None, on_message=None, deep_think: bool = False,
                          on_reasoning=None, search_preference: str | None = None,
                          kb_titles: list[str] | None = None,
-                         history_loader: HistoryLoader | None = None) -> str:
-    now = datetime.now()
+                         history_loader: HistoryLoader | None = None,
+                         timezone: str | None = None) -> str:
+    now = datetime.now(ZoneInfo(timezone) if timezone else None)
     today = f"{now:%Y-%m-%d} " + "周" + "一二三四五六日"[now.weekday()]
 
     # 知识库主题清单：让模型知道"哪些问题该先查库"，否则通用问题它会凭记忆直接答
@@ -56,7 +59,7 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
     # Skills：只有 name + 用途进 prompt（几十 token），正文靠 load_skill 按需拉取
     skill_catalog = ""
     if settings.skill_enabled:
-        skill_catalog = skill_registry.catalog_text()
+        skill_catalog = skill_service.catalog_text()
         if skill_catalog:
             tools.append(LOAD_SKILL_TOOL_SCHEMA)
             tool_map["load_skill"] = load_skill
@@ -72,9 +75,10 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
         tools = []
         tool_map = {}
         system_prompt += (
-            "\n本轮是简短续聊。只接着当前会话最近一轮的内容继续，通常不启动调研。"
+            "\n本轮是简短续聊。优先接着当前会话最近一轮的内容继续，通常不启动调研。"
             "优先完成上一条回答未讲完的部分或明确提出的下一步。"
-            "如果没有当前会话的问答或方向不明确，简短询问用户想继续哪部分。"
+            "当前会话还没有问答时，依据随后提供的上次会话摘要继续。"
+            "当前会话和上次会话都不能确定方向时，再简短询问用户想继续哪部分。"
             "账号记忆不能单独作为续聊主题。"
         )
     tools.extend([TAVILY_TOOL_SCHEMA, SEARCH_AGENT_SCHEMA, FETCH_URL_TOOL_SCHEMA])

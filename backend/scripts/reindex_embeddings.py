@@ -7,7 +7,7 @@ import asyncio
 from app.db.milvus import milvus
 from app.db.session import SessionLocal, engine
 from app.modules.knowledge.retrieval.embedding import embedding_enabled
-from app.modules.knowledge.service import reindex_embeddings
+from app.modules.knowledge.services.knowledge import reindex_embeddings
 
 
 async def main() -> None:

@@ -117,13 +117,17 @@ graph TB
 
 追问时若有完整问答移出窗口，主 Agent 会先整理会话记忆。摘要按会话保存在 `session_memories`，包括目标、约束、决定、待解决问题和背景。每次只合并上一版摘要与新移出的问答，删除会话时一并删除。摘要模型调用计入本轮用量，超时或格式校验失败时沿用此前的摘要与最近问答，后续追问再尝试更新。
 
+新会话的前几轮还会带上最近一次已完成聊天的短摘要，包括标题、时间、主题和最近问答。空会话不会覆盖这份摘要。用户说继续或接着上次话题时，主 Agent 优先依据这份摘要；当前问题换成新主题时按新问题回答。关闭长期记忆后不再携带上次会话。
+
+账号长期记忆按整篇保存，最多 10000 字。主 Agent 每轮看到当前全文，需要更新时通过 `manage_memory` 提交改写后的完整文本。用户明确要求本轮不要改记忆时，工具会拒绝写入。
+
 子 Agent 的入口由任务期限约束。它内部的模型和普通工具调用分别使用对应槽位。同批工具结果按调用声明顺序写入消息。工具超时会作为工具结果交给 Agent，任务超时会写入任务状态并推送 SSE 错误。
 
 ## 会话持久化设计
 
 表结构由 `backend/migrations` 管理。修改 ORM 后，在 backend 目录执行 `python -m alembic revision --autogenerate -m "change"`，审查生成的脚本，再执行 `python -m alembic upgrade head`。几个核心决策：
 
-空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `00d659b9f15d`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。升级前请确认文档可供所有登录用户检索，并按[旧库升级说明](docs/Milvus本地部署与知识库设计.md#旧库升级)处理。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
+空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `c8e1a4b70d29`，无需手动 stamp。执行前按脚本中的说明填写管理员邮箱和 Argon2id 密码哈希，详见[账号与登录方案](docs/账号与登录方案.md)。已有数据库请使用 `python -m alembic upgrade head`。升级前请确认文档可供所有登录用户检索，并按[旧库升级说明](docs/Milvus本地部署与知识库设计.md#旧库升级)处理。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
 
 升级到 `31cad6fe4580` 时，旧聊天和知识库时间默认按 PostgreSQL 会话的 `TimeZone` 转换。如果旧应用使用了不同的本地时区，请显式指定，例如 `python -m alembic -x legacy_timestamp_timezone=Asia/Shanghai upgrade head`。旧登录会话的过期时间固定按 UTC 转换。
 
@@ -429,31 +433,45 @@ backend/
     router.py     注册各模块路由和权限依赖
     modules/
       auth/       账号与登录
-        deps.py / tokens.py         身份依赖和令牌校验
-        service.py / repository.py  登录流程与账号、登录会话的读写
+        router.py / schemas.py      登录、注册、用户管理接口及请求响应结构
+        service.py                  登录、注册、验证码和用户管理业务
+        repositories/               账号、登录会话、验证码缓存的读写
+        deps.py                     身份和权限依赖
+        utils/                      密码哈希、令牌和验证码图片生成
       chat/       会话、任务与 SSE
-        task_manager.py / service.py            任务调度和 Agent 执行
-        session_service.py / task_service.py    会话与任务操作
+        router.py / schemas.py                  会话、任务和 SSE 接口及数据结构
+        services/                               会话与任务操作、任务调度、Agent 执行和 SSE 推送
         repositories/                           会话、消息、任务和轨迹的读写
       agent/      LangGraph 执行图、子智能体与工具
+        utils/          工具标记清理和执行轨迹记录
       knowledge/  知识库
         router.py       接收上传、校验请求、映射 HTTP 错误
         deps.py         为知识库服务注入请求级会话
-        service.py      文档解析、切分与检索
-        indexing.py     发布、补建、删除与失败恢复
-        repositories/   PostgreSQL 文档目录和 Milvus 切片
+        services/       文档管理、检索、索引发布、补建、删除与失败恢复
+        repositories/   PostgreSQL 文档目录、Milvus 切片和本地文件
         retrieval/      BM25、向量、混合检索与重排
+        utils/          文档文本提取与切分
       memory/     会话记忆与个人记忆
-        service.py / personal_service.py  会话摘要和账号记忆管理
+        router.py / schemas.py            记忆接口、请求响应及工具参数结构
+        services/                         会话摘要、账号记忆、上次会话和历史资料回查
         repositories/                     会话历史、个人记忆、历史研究与引用查询
+        tools/                            提供给 Agent 的记忆工具
+        utils/                            历史窗口计算和引用来源解析
       skill/      技能加载与调用
+        router.py / schemas.py            技能接口及数据结构
+        service.py                        技能清单和正文读取业务
+        repositories/                     从文件加载技能
+        tools/                            提供给 Agent 的技能加载工具
     db/           ORM 模型、会话工厂与事务管理
     core/         配置、请求上下文、模型调用和用量统计（usage / usage_repository）
   evals/          评测：runner + cases.yml + results/
   tests/          pytest：conftest（隔离库 / client / mock agent）+ 会话 / 任务 / 知识库 / SSE
 frontend/
   src/
-    api/          index（axios 实例）/ session / kb
+    api/
+      index.ts    axios 实例及账号、会话、知识库接口
+    router.ts     页面路由
+    views/        ChatView / SettingsView / LoginView / RegisterView
     components/   ChatBubble / KbPanel / ConfirmDialog / PromptDialog / 图标
     types/        types.ts（SSE 事件的联合类型）
     App.vue       主界面：会话管理 + SSE 消费 + 移动端抽屉

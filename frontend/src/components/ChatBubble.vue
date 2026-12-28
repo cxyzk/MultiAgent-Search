@@ -10,9 +10,17 @@
       <div
           v-if="msg.kind === 'assistant' && msg.text"
           class="bubble bubble-assistant markdown-body"
-          v-html="renderedHtml"
           @click="onContentClick"
-      ></div>
+      >
+        <template v-for="seg in answerSegments" :key="seg.key">
+          <MermaidBlock
+              v-if="seg.kind === 'mermaid'"
+              :code="seg.code"
+              :streaming="msg.streaming"
+          />
+          <div v-else v-html="seg.html"></div>
+        </template>
+      </div>
       <div v-else-if="msg.kind === 'error'" class="answer-error">
         <div class="failure-message" role="alert">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -25,16 +33,19 @@
         <slot name="retry"/>
       </div>
       <div v-else-if="msg.kind === 'user'" class="bubble bubble-user">{{ msg.text }}</div>
-      <div v-if="msg.stopped" class="usage-line">已停止</div>
+      <div v-if="msg.stopped" class="usage-line">{{ t('common.stopped') }}</div>
 
       <!-- 用量统计：仅 assistant 最终回答带，一行灰色小字 -->
       <div v-if="msg.kind === 'assistant' && msg.usage" class="usage-line">
-        {{ msg.usage.calls }} 次调用 · {{ formatTokens(msg.usage.total_tokens) }} tokens
+        {{ t('bubble.usage.calls', { n: msg.usage.calls }) }} · {{ formatTokens(msg.usage.total_tokens) }} tokens
         · LLM {{ (msg.usage.llm_latency_ms / 1000).toFixed(1) }}s
         <span v-if="msg.usage.prompt_tokens > 0"
-              :title="'未命中 ' + (msg.usage.prompt_tokens - msg.usage.cache_hit_tokens) + ' 个输入 Token'">
-          · 缓存命中 {{ (100 * msg.usage.cache_hit_tokens / msg.usage.prompt_tokens).toFixed(1) }}%
-          ({{ formatTokens(msg.usage.cache_hit_tokens) }}/{{ formatTokens(msg.usage.prompt_tokens) }})
+              :title="t('bubble.usage.cacheMissTitle', { n: msg.usage.prompt_tokens - msg.usage.cache_hit_tokens })">
+          · {{ t('bubble.usage.cacheHit', {
+            pct: (100 * msg.usage.cache_hit_tokens / msg.usage.prompt_tokens).toFixed(1),
+            hit: formatTokens(msg.usage.cache_hit_tokens),
+            total: formatTokens(msg.usage.prompt_tokens),
+          }) }}
         </span>
       </div>
 
@@ -42,7 +53,7 @@
       <div v-if="msg.kind === 'assistant' && msg.citations?.length" class="citations">
         <button class="cite-toggle" type="button" @click="open = !open">
           <span class="cite-arrow" :class="{ open }">▸</span>
-          {{ open ? '收起' : '展开' }}参考片段（{{ msg.citations.length }}）
+          {{ open ? t('bubble.citations.collapse', { n: msg.citations.length }) : t('bubble.citations.expand', { n: msg.citations.length }) }}
         </button>
         <ul v-if="open" class="cite-list">
           <li v-for="c in msg.citations" :key="c.chunk_id">
@@ -58,13 +69,15 @@
 
 <script setup lang="ts">
 import {computed, ref} from 'vue'
-import {Marked} from 'marked'
+import {Marked, type TokensList} from 'marked'
 import hljs from 'highlight.js'
 import DOMPurify from 'dompurify'
 import type {ChatMessage} from '../types/types'
 
 import type {TraceState} from '../composables/useTaskTrace'
 import ExecutionTrace from './ExecutionTrace.vue'
+import MermaidBlock from './MermaidBlock.vue'
+import {t} from '../i18n'
 
 const props = defineProps<{ msg: ChatMessage; trace?: TraceState; mobile: boolean }>()
 const emit = defineEmits<{ preview: [code: string]; loadTrace: [taskId: string]; resizeThinking: [] }>()
@@ -74,14 +87,14 @@ const open = ref(false)
 
 const failure = computed(() => {
   const text = props.msg.text.trim()
-  if (!props.msg.taskId) return '消息未发送，请检查连接后再试。'
-  if (props.msg.taskStatus === 'interrupted') return '回答生成中断了。'
+  if (!props.msg.taskId) return t('bubble.err.unsent')
+  if (props.msg.taskStatus === 'interrupted') return t('bubble.err.interrupted')
   if (text === '任务执行超时' || text === '模型响应超时：长时间未收到数据') {
-    return '等待回答超时了。'
+    return t('bubble.err.timeout')
   }
-  if (text === '模型调用预算已用完') return '已达到本次调用上限，回答未完成。'
+  if (text === '模型调用预算已用完') return t('bubble.err.budget')
   // 历史任务的 error 可能包含服务商返回的原始异常。
-  return '暂时无法生成回答，请稍后再试。'
+  return t('bubble.err.generic')
 })
 
 /** 1234 → "1.2k"；不足千直接显示 */
@@ -115,20 +128,20 @@ function buildCodeBlock(language: string, highlightedHtml: string, codeKey: stri
       ? `<button type="button" class="code-btn code-run">`
         + `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor"`
         + ` stroke-width="2" stroke-linejoin="round"><path d="M7 4l14 8-14 8V4z"/></svg>`
-        + `运行</button>`
+        + `${t('common.run')}</button>`
       : ''
 
   return (
       `<div class="code-block${isCollapsed ? ' collapsed' : ''}" data-code-key="${codeKey}">` +
       `<div class="code-toolbar">` +
-      `<button type="button" class="code-toggle" aria-expanded="${!isCollapsed}" title="${isCollapsed ? '展开代码' : '折叠代码'}">` +
+      `<button type="button" class="code-toggle" aria-expanded="${!isCollapsed}" title="${isCollapsed ? t('bubble.code.expand') : t('bubble.code.collapse')}">` +
       `<svg class="code-toggle-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"` +
       ` stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
       `<path d="M6 9l6 6 6-6"/></svg>` +
       `<span class="code-lang">${label}</span>` +
       `</button>` +
       `<span class="code-actions">` +
-      `<button type="button" class="code-btn code-copy">复制</button>` +
+      `<button type="button" class="code-btn code-copy">${t('common.copy')}</button>` +
       runButton +
       `</span>` +
       `</div>` +
@@ -179,7 +192,7 @@ async function onContentClick(event: MouseEvent): Promise<void> {
     const nextCollapsed = !block.classList.contains('collapsed')
     block.classList.toggle('collapsed', nextCollapsed)
     toggle.setAttribute('aria-expanded', String(!nextCollapsed))
-    toggle.title = nextCollapsed ? '展开代码' : '折叠代码'
+    toggle.title = nextCollapsed ? t('bubble.code.expand') : t('bubble.code.collapse')
     const key = block.dataset.codeKey
     if (key) codeFoldOverrides.set(key, nextCollapsed)
     return
@@ -202,7 +215,7 @@ async function onContentClick(event: MouseEvent): Promise<void> {
 
   if (button.classList.contains('code-copy')) {
     const ok = await copyToClipboard(code)
-    flashButton(button, ok ? '已复制' : '复制失败')
+    flashButton(button, ok ? t('common.copied') : t('common.copyFailed'))
   }
 }
 
@@ -286,9 +299,47 @@ function renderMarkdown(text: string, breaks = false) {
   })
 }
 
+type AnswerSegment =
+  | { kind: 'markdown'; html: string; key: string }
+  | { kind: 'mermaid'; code: string; key: string }
+
+function parseAnswerSegments(text: string): AnswerSegment[] {
+  activeRenderScope = 'a'
+  activeCodeIndex = 0
+  const tokens = md.lexer(text)
+  const segments: AnswerSegment[] = []
+  let buffer: TokensList[number][] = []
+  let mdIdx = 0
+  let mermaidIdx = 0
+
+  const flush = () => {
+    if (!buffer.length) return
+    const list = Object.assign(buffer, {links: tokens.links}) as TokensList
+    const html = DOMPurify.sanitize(md.parser(list), {
+      ADD_ATTR: ['target', 'rel'],
+    })
+    segments.push({kind: 'markdown', html, key: `md-${mdIdx++}`})
+    buffer = []
+  }
+
+  for (const token of tokens) {
+    const lang = token.type === 'code'
+        ? token.lang?.trim().split(/\s+/, 1)[0]?.toLowerCase() ?? ''
+        : ''
+    if (token.type === 'code' && lang === 'mermaid') {
+      flush()
+      segments.push({kind: 'mermaid', code: token.text, key: `m-${mermaidIdx++}`})
+    } else {
+      buffer.push(token)
+    }
+  }
+  flush()
+  return segments
+}
+
 // 每次追加正文都会替换整条消息，单独跟踪文本，避免反复解析已完成的思考过程。
 const answerText = computed(() => props.msg.text)
-const renderedHtml = computed(() => renderMarkdown(answerText.value))
+const answerSegments = computed(() => parseAnswerSegments(answerText.value))
 </script>
 
 
@@ -336,7 +387,7 @@ const renderedHtml = computed(() => renderMarkdown(answerText.value))
 
 .reasoning-body {
   margin: 0;
-  font-size: 14px;
+  font-size: calc(var(--app-font-size) - 2px);
   line-height: 1.75;
   color: var(--text-2);
   overflow-wrap: anywhere;
@@ -347,7 +398,7 @@ const renderedHtml = computed(() => renderMarkdown(answerText.value))
   padding: 10px 14px;
   border-radius: 14px;
   /* 基准字号：user 和 assistant 共用，各自的子元素继承这里 */
-  font-size: 16px;
+  font-size: var(--app-font-size);
   line-height: 1.7;
   white-space: pre-wrap; /* 保留后端回答里的换行 */
   word-break: break-word;
@@ -457,7 +508,8 @@ const renderedHtml = computed(() => renderMarkdown(answerText.value))
    必须用 :deep() 穿透，否则样式不生效 */
 .markdown-body :deep(.code-block) {
   margin: 8px 0;
-  border-radius: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
   overflow: hidden;            /* 圆角裁切工具栏与代码体 */
   background: var(--bg-inset);
 }
@@ -466,9 +518,9 @@ const renderedHtml = computed(() => renderMarkdown(answerText.value))
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 12px;
-  /* 与代码块背景一致（继承 .code-block 的 #f6f8fa），保留为透明即可 */
-  background: transparent;
+  padding: 6px 12px;
+  background: color-mix(in srgb, var(--theme-switch-track) 55%, var(--bg-inset));
+  border-bottom: 1px solid var(--border-subtle);
   font-size: 12px;
   color: var(--text-2);
 }

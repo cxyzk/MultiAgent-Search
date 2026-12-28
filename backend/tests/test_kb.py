@@ -5,11 +5,11 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import settings
 from app.db.models import Document, DocumentIndex
 from app.db.session import SessionLocal
-from app.modules.knowledge import service
+from app.modules.knowledge.services import knowledge as service
 from app.modules.knowledge.retrieval import embedding
 from app.modules.knowledge.retrieval.factory import build_retriever, get_retriever
 from app.modules.knowledge.router import MAX_FILE_BYTES
-from app.modules.knowledge.service import KBService
+from app.modules.knowledge.services.knowledge import KBService
 
 
 pytestmark = pytest.mark.usefixtures("chunk_store")

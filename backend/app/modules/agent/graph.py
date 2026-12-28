@@ -11,10 +11,10 @@ from app.core.agent_budget import AgentBudget, ModelBudgetExceeded, ModelCallTim
 from app.core.config import settings
 from app.core.llm import get_llm_client
 from app.core.usage import run_recorded
-from app.modules.memory.context_builder import HistoryLoader
+from app.modules.memory.utils.context import HistoryLoader
 from .final_answer import context_full, fallback_answer, final_request
-from .tool_markup import TextStream, ToolMarkupError, clean_tool_text, parse_tool_text
-from .trace import trace_step
+from .utils.tool_markup import TextStream, ToolMarkupError, clean_tool_text, parse_tool_text
+from .utils.trace import trace_step
 
 logger = logging.getLogger(__name__)
 

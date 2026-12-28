@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import current_user
 from app.db.session import get_db
-from .personal_service import PersonalMemoryService
+from .services.personal import PersonalMemoryService
 from .repositories.personal import PersonalMemoryRepository
 
 

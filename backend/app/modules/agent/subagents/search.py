@@ -15,7 +15,7 @@ from app.core.agent_budget import AgentBudget, ModelBudgetExceeded, ModelCallTim
 from app.core.config import settings
 from .. import graph
 from ..prompts import SEARCH_AGENT_PROMPT_TEMPLATE, render
-from ..trace import trace_step
+from ..utils.trace import trace_step
 from ..tools.fetch_url import fetch_url
 from ..tools.schemas import TavilySearchArgs
 from ..tools.tavily_search import tavily_search

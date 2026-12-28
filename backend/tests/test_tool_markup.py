@@ -5,8 +5,8 @@ import pytest
 from openai.types.chat import ChatCompletionMessage
 
 from app.modules.agent import graph, main
-from app.modules.agent.tool_markup import TextStream, ToolMarkupError, clean_tool_text
-from app.modules.chat.session_service import SessionService
+from app.modules.agent.utils.tool_markup import TextStream, ToolMarkupError, clean_tool_text
+from app.modules.chat.services.session import SessionService
 
 
 LEAK = (
@@ -136,7 +136,7 @@ async def test_legacy_markup_is_not_replayed_or_shown(db_session):
     await sessions.append("leak", "assistant", LEAK)
     await sessions.append("leak", "user", LEAK)
     await sessions.append("leak", "assistant", LEAK + "回答")
-    visible = await sessions.list_messages("leak")
+    visible = (await sessions.list_messages("leak"))["items"]
     assert visible[1]["content"] and "DSML" not in visible[1]["content"]
     assert visible[2]["content"] == LEAK
     assert visible[3]["content"] == "回答"

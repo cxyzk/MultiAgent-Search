@@ -5,8 +5,8 @@ import pytest
 
 from app.modules.agent import graph, main
 from app.modules.agent.final_answer import final_request
-from app.modules.memory.context_builder import estimate_tokens
-from app.modules.memory.evidence import reference_urls
+from app.modules.memory.utils.context import estimate_tokens
+from app.modules.memory.utils.evidence import reference_urls
 
 
 def add_result(messages, name, data):

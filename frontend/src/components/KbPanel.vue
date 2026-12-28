@@ -3,23 +3,23 @@
     <!-- 上传区 -->
     <section class="kb-section">
       <div class="kb-tabs">
-        <button :class="{ on: tab === 'file' }" @click="tab = 'file'">上传文件</button>
-        <button :class="{ on: tab === 'text' }" @click="tab = 'text'">粘贴文本</button>
+        <button :class="{ on: tab === 'file' }" @click="tab = 'file'">{{ t('kb.tab.file') }}</button>
+        <button :class="{ on: tab === 'text' }" @click="tab = 'text'">{{ t('kb.tab.text') }}</button>
       </div>
 
       <template v-if="tab === 'file'">
         <label class="kb-drop" :class="{ busy: uploading }" @dragover.prevent @drop.prevent="onDrop">
           <input type="file" accept=".txt,.md,.pdf,.html,.htm" class="kb-file" :disabled="uploading" @change="onPickFile"/>
-          <span class="drop-main">{{ uploading ? '上传中…' : '点击或拖拽文件到这里' }}</span>
-          <span class="drop-hint">支持 .md / .txt / .pdf / .html（≤5MB）</span>
+          <span class="drop-main">{{ uploading ? t('kb.uploading') : t('kb.dropHint') }}</span>
+          <span class="drop-hint">{{ t('kb.dropFormats') }}</span>
         </label>
       </template>
 
       <template v-else>
-        <input v-model="textTitle" class="kb-input" placeholder="标题（可选）"/>
-        <textarea v-model="textBody" class="kb-textarea" rows="5" placeholder="粘贴文本内容…"></textarea>
+        <input v-model="textTitle" class="kb-input" :placeholder="t('kb.titlePlaceholder')"/>
+        <textarea v-model="textBody" class="kb-textarea" rows="5" :placeholder="t('kb.bodyPlaceholder')"></textarea>
         <button class="btn kb-submit" :disabled="!textBody.trim() || uploading" @click="onUploadText">
-          {{ uploading ? '入库中…' : '入库' }}
+          {{ uploading ? t('kb.ingesting') : t('kb.ingest') }}
         </button>
       </template>
 
@@ -29,13 +29,13 @@
 
     <!-- 检索调试 -->
     <section class="kb-section">
-      <h3>检索调试</h3>
+      <h3>{{ t('kb.searchTitle') }}</h3>
       <div class="kb-search">
         <input
-            v-model="q" class="kb-input" aria-label="检索调试" placeholder="输入问题，测试检索效果"
+            v-model="q" class="kb-input" :aria-label="t('kb.searchTitle')" :placeholder="t('kb.searchPlaceholder')"
             @keydown.enter="onSearch"
         />
-        <button class="btn ghost" :disabled="!q.trim()" @click="onSearch">检索</button>
+        <button class="btn ghost" :disabled="!q.trim()" @click="onSearch">{{ t('kb.searchBtn') }}</button>
       </div>
       <ul v-if="hits.length" class="kb-hits">
         <li v-for="h in hits" :key="h.chunk_id">
@@ -43,16 +43,17 @@
           <div class="hit-text">{{ h.content }}</div>
         </li>
       </ul>
-      <p v-else-if="searched" class="kb-empty">没有命中</p>
+      <p v-else-if="searched" class="kb-empty">{{ t('kb.noHits') }}</p>
     </section>
 
     <!-- 文档列表 -->
     <section class="kb-section kb-list-section">
       <div class="kb-list-head">
-        <span>已入库 {{ docs.length }} 篇</span>
-        <button class="btn ghost" @click="load">刷新</button>
+        <span>{{ t('kb.docCount', { n: docs.length }) }}</span>
+        <RefreshButton :action="load" :disabled="loadingDocs"/>
       </div>
-      <p v-if="!docs.length && !error" class="kb-empty">暂无文档</p>
+      <p v-if="listError" class="kb-error kb-list-error" role="alert">{{ listError }}</p>
+      <p v-else-if="!docs.length && !error" class="kb-empty">{{ t('kb.emptyDocs') }}</p>
       <ul class="kb-docs">
         <li v-for="d in docs" :key="d.id">
           <div class="doc-row">
@@ -60,10 +61,10 @@
               <span class="doc-title">{{ d.title }}</span>
               <span class="doc-meta">
                 <span class="doc-type">{{ typeLabel(d.source) }}</span>
-                {{ d.chunk_count }} 块 · {{ formatCreatedAt(d.created_at) }}
+                {{ t('kb.chunks', { n: d.chunk_count }) }} · {{ formatCreatedAt(d.created_at) }}
               </span>
             </button>
-            <button class="doc-del" :aria-label="`删除文档 ${d.title}`" title="删除文档" @click="onDelete(d)">
+            <button class="doc-del" :aria-label="t('kb.deleteDocAria', { title: d.title })" :title="t('kb.deleteDocTitle')" @click="onDelete(d)">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
                    stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M4 7h16"/>
@@ -83,11 +84,11 @@
     </section>
 
     <dialog ref="confirmDelete" class="dlg" aria-labelledby="kb-delete-title" @keydown.esc.stop>
-      <h3 class="dlg-title" id="kb-delete-title">删除文档</h3>
-      <p class="dlg-msg">「{{ pendingDelete?.title }}」切分后的片段会一并清空，且不可恢复。</p>
+      <h3 class="dlg-title" id="kb-delete-title">{{ t('kb.deleteDocTitle') }}</h3>
+      <p class="dlg-msg">{{ t('kb.deleteDocMsg', { title: pendingDelete?.title ?? '' }) }}</p>
       <div class="dlg-actions">
-        <button class="btn ghost" autofocus @click="confirmDelete?.close()">取消</button>
-        <button class="btn danger" @click="onDeleteConfirm">删除</button>
+        <button class="btn ghost" autofocus @click="confirmDelete?.close()">{{ t('common.cancel') }}</button>
+        <button class="btn danger" @click="onDeleteConfirm">{{ t('common.delete') }}</button>
       </div>
     </dialog>
   </div>
@@ -97,17 +98,18 @@
 import {onMounted, ref} from 'vue'
 import {
   fetchDocuments, fetchDocument, deleteDocument, uploadFile, uploadText, searchKb,
-} from '../api/kb'
-import type {KbDocumentItem, KbDocumentDetail, KbHit} from '../api/kb'
-
-const createdAtFormat = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-})
+} from '../api'
+import type {KbDocumentItem, KbDocumentDetail, KbHit} from '../api'
+import {locale, t} from '../i18n'
+import RefreshButton from './RefreshButton.vue'
 
 function formatCreatedAt(value: string): string {
   const date = new Date(value.replace(' ', 'T'))
-  return Number.isNaN(date.getTime()) ? value : createdAtFormat.format(date)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat(locale.value, {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).format(date)
 }
 
 const tab = ref<'file' | 'text'>('file')
@@ -124,12 +126,25 @@ const notice = ref('')
 const confirmDelete = ref<HTMLDialogElement>()
 const pendingDelete = ref<KbDocumentItem>()
 
-async function load(): Promise<void> {
+const loadingDocs = ref(false)
+const listError = ref('')
+let loadSequence = 0
+
+async function load(): Promise<boolean> {
+  const current = ++loadSequence
+  loadingDocs.value = true
   try {
-    docs.value = await fetchDocuments()
+    const result = await fetchDocuments()
+    if (current !== loadSequence) return false
+    docs.value = result
+    listError.value = ''
     error.value = ''
-  } catch (e) {
-    error.value = '加载文档列表失败'
+    return true
+  } catch {
+    if (current === loadSequence) listError.value = t('kb.loadListFailed')
+    return false
+  } finally {
+    if (current === loadSequence) loadingDocs.value = false
   }
 }
 
@@ -155,10 +170,10 @@ async function uploadOne(file: File): Promise<void> {
   try {
     await uploadFile(file)
     await load()
-    notice.value = '文件已入库'
+    notice.value = t('kb.fileIngested')
   } catch (e: any) {
     // 后端 413 / 400 的 detail 在 e.response.data.detail
-    error.value = e?.response?.data?.detail ?? '上传失败'
+    error.value = e?.response?.data?.detail ?? t('kb.uploadFailed')
   } finally {
     uploading.value = false
   }
@@ -166,7 +181,7 @@ async function uploadOne(file: File): Promise<void> {
 
 /** 从 source 文件名推断类型标签（粘贴文本没有 source） */
 function typeLabel(source: string | null): string {
-  if (!source) return '文本'
+  if (!source) return t('kb.typeText')
   const ext = source.slice(source.lastIndexOf('.') + 1).toLowerCase()
   const labels: Record<string, string> = {
     md: 'MD', markdown: 'MD', txt: 'TXT', pdf: 'PDF', html: 'HTML', htm: 'HTML',
@@ -183,9 +198,9 @@ async function onUploadText(): Promise<void> {
     textBody.value = ''
     textTitle.value = ''
     await load()
-    notice.value = '文本已入库'
+    notice.value = t('kb.textIngested')
   } catch (e: any) {
-    error.value = e?.response?.data?.detail ?? '入库失败'
+    error.value = e?.response?.data?.detail ?? t('kb.ingestFailed')
   } finally {
     uploading.value = false
   }
@@ -199,7 +214,7 @@ async function toggleDetail(id: string): Promise<void> {
   try {
     detail.value = await fetchDocument(id)
   } catch (e) {
-    error.value = '加载文档详情失败'
+    error.value = t('kb.loadDetailFailed')
   }
 }
 
@@ -220,9 +235,9 @@ async function onDeleteConfirm(): Promise<void> {
     if (detail.value?.id === d.id) detail.value = null
     await load()
     hits.value = hits.value.filter(hit => hit.document_id !== d.id)
-    notice.value = '文档已删除'
+    notice.value = t('kb.docDeleted')
   } catch (e) {
-    error.value = '删除失败'
+    error.value = t('kb.deleteFailed')
   }
 }
 
@@ -234,7 +249,7 @@ async function onSearch(): Promise<void> {
     hits.value = (await searchKb(q.value, 5)).hits
     searched.value = true
   } catch (e) {
-    error.value = '检索失败'
+    error.value = t('kb.searchFailed')
   }
 }
 </script>
@@ -428,6 +443,10 @@ async function onSearch(): Promise<void> {
   justify-content: space-between;
   font-size: 13px;
   color: var(--text-2);
+}
+
+.kb-list-error {
+  margin-bottom: 8px;
 }
 
 .kb-docs {

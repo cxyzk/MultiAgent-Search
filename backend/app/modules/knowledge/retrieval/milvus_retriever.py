@@ -5,7 +5,7 @@ import logging
 from app.core.config import settings
 from app.db.milvus import IndexUnavailable
 from app.db.session import SessionLocal
-from ..indexing import encode
+from ..services.indexing import encode
 from ..repositories.chunk import ChunkRepository
 from ..repositories.document import DocumentRepository
 from .embedding import embedding_enabled

@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field
@@ -13,6 +14,7 @@ class TaskRequest(BaseModel):
     )
     deep_think: bool = False
     search_preference: Literal["prefer_search"] | None = None
+    timezone: str | None = Field(default=None, exclude=True)
 
 
 class TaskResponse(BaseModel):
@@ -36,6 +38,7 @@ class SessionItem(BaseModel):
 
 class TaskUsage(BaseModel):
     memories: list[dict] | None = None
+    memory_updates: list[dict] | None = None
     calls: int
     prompt_tokens: int
     completion_tokens: int
@@ -46,18 +49,26 @@ class TaskUsage(BaseModel):
     thinking_ms: int | None = None
 
 
+TaskStatus = Literal["running", "done", "error", "interrupted"]
+
+
 class SessionMessage(BaseModel):
+    id: int
     role: Literal["user", "assistant"]
     content: str
     created_at: AwareDatetime
     task_id: str | None = None
+    task_status: TaskStatus | None = None
     has_trace: bool = False
     reasoning: str | None = None
     usage: TaskUsage | None = None
     stopped: bool = False
 
 
-TaskStatus = Literal["running", "done", "error", "interrupted"]
+class MessagePage(BaseModel):
+    items: list[SessionMessage]
+    next_cursor: int | None = None
+    has_more: bool = False
 
 
 class TraceEvent(BaseModel):
@@ -93,3 +104,10 @@ class TaskItem(BaseModel):
     finished_at: AwareDatetime | None
     deep_think: bool | None = None
     interrupt_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class RetryRequest:
+    session_id: str
+    last_id: str
+    timezone: str | None = None

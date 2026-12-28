@@ -47,6 +47,41 @@ class HistoryRepository:
         finally:
             await rows.close()
 
+    def _completed_answers(self, session_id: str | None = None):
+        stmt = (
+            select(Message.session_id)
+            .join(Session, Message.session_id == Session.id)
+            .outerjoin(Task, Message.task_id == Task.id)
+            .where(
+                Session.owner_id == self.owner_id,
+                Message.role == "assistant",
+                Message.tool_calls.is_(None),
+                Message.content != "",
+                Message.task_id.is_(None) | (Task.status == "done"),
+            )
+        )
+        if session_id is not None:
+            stmt = stmt.where(Message.session_id == session_id)
+        return stmt
+
+    async def answer_count(self, session_id: str) -> int:
+        stmt = select(func.count()).select_from(self._completed_answers(session_id).subquery())
+        return await self.db.scalar(stmt) or 0
+
+    async def previous_session(self, current_id: str):
+        """Latest other session that already has a completed answer."""
+        stmt = (
+            select(Session.id, Session.title, Session.updated_at)
+            .where(
+                Session.owner_id == self.owner_id,
+                Session.id != current_id,
+                Session.id.in_(self._completed_answers()),
+            )
+            .order_by(Session.updated_at.desc(), Session.id.desc())
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).first()
+
     async def get_summary(self, session_id: str) -> SessionMemory | None:
         return await self.db.scalar(select(SessionMemory).join(Session).where(
             SessionMemory.session_id == session_id, Session.owner_id == self.owner_id,

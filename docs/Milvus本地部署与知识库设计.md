@@ -1,6 +1,6 @@
 # Windows 本地知识库
 
-本机使用 Docker Compose 部署 Milvus Standalone 3.0.7，容器内嵌 etcd 并使用本地存储。后端和 DBX 均连接 http://127.0.0.1:19530 。[管理页面](http://127.0.0.1:9091/webui/) 仅供本机使用。
+本机使用 Docker Compose 部署 Milvus Standalone 3.0.8，容器内嵌 etcd 并使用本地存储。后端和 DBX 均连接 http://127.0.0.1:19530 。[管理页面](http://127.0.0.1:9091/webui/) 仅供本机使用。
 
 ## 启动与检查
 
@@ -60,7 +60,7 @@ docker compose -f compose.milvus.yaml stop
 
 ## 写入与一致性
 
-- `knowledge/indexing.py` 以文档 ID 派生本地目录，保存原始字节和切片快照。PostgreSQL 短事务登记待发布任务，Milvus 写入和模型调用都在事务外进行。
+- `knowledge/repositories/files.py` 以文档 ID 派生本地目录，保存原始字节和切片快照。`knowledge/services/indexing.py` 负责索引流程。PostgreSQL 短事务登记待发布任务，Milvus 写入和模型调用都在事务外进行。
 - 当前文档上传后不可原地编辑。每份文档由 PostgreSQL 分配唯一索引版本。旧 ID 沿用原整数，新 ID 使用 `2^31 + version × 2^22 + seq`，校验 JavaScript 安全整数上限。两集合复用同一 ID，重复写入使用 upsert。
 - 文本按批写入后校验文档、版本、ID、序号和内容。向量数量、维度和有效性通过校验后才写入。向量生成失败时发布可搜索的文本，补建完成后自动启用向量通道。文本失败返回 503，文档保持隐藏，等待恢复。
 - 删除先在 PostgreSQL 下线，再清理集合和原文。请求或脚本中断时可重试。文件锁协调本机多个写入入口，避免同一集合并发写入。客户端在有界线程池中执行同步 RPC。
@@ -81,4 +81,4 @@ Set-Location backend
 
 测试集包含 20 篇文档和 33 道题的 BM25 回归检查，要求首位至少命中 29 题、前五命中全部。测试时使用临时集合，测试结束后移除。
 
-[Milvus Standalone 官方部署脚本](https://github.com/milvus-io/milvus/blob/v3.0.7/scripts/standalone_embed.sh) · [PyMilvus 3.0.5](https://pypi.org/project/pymilvus/3.0.5/)
+[Milvus Standalone 官方部署脚本](https://github.com/milvus-io/milvus/blob/v3.0.8/scripts/standalone_embed.sh) · [PyMilvus 3.0.5](https://pypi.org/project/pymilvus/3.0.5/)

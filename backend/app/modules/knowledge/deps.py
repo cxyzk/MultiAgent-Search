@@ -5,7 +5,7 @@ from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from .service import KBService
+from .services.knowledge import KBService
 
 
 def get_kb_service(db: AsyncSession = Depends(get_db)) -> KBService:

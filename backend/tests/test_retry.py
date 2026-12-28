@@ -7,9 +7,10 @@ from sqlalchemy import select
 
 from app.db.models import Message, Task
 from app.db.session import SessionLocal
-from app.modules.chat import service
-from app.modules.chat.sse import sse_service
-from app.modules.chat.task_manager import _active
+from app.modules.chat.services import runner as service
+from app.modules.chat.services.session import SessionService
+from app.modules.chat.services.sse import sse_service
+from app.modules.chat.services.task_manager import _active
 
 
 async def wait_for_task(sid):
@@ -53,12 +54,12 @@ async def test_retry_reuses_question_across_failures_and_refresh(client, monkeyp
             await stream.aclose()
     assert (await client.post(f"{base}/tasks/{last}/retry")).status_code == 409
     assert calls == [("你好", True)] * 3
-    messages = (await client.get(f"{base}/messages")).json()
+    messages = (await client.get(f"{base}/messages")).json()["items"]
     assert [(m["content"], m["task_id"]) for m in messages] == [("你好", last), ("回答", last)]
     assert [t["status"] for t in (await client.get(f"{base}/tasks")).json()] == ["done", "error", "error"]
     async with SessionLocal() as db:
         assert (await db.scalars(select(Message.id).where(Message.role == "user"))).all() == [original]
-        history = await service.SessionService(db).get_history(sid)
+        history = await SessionService(db).get_history(sid)
         assert [m["content"] for m in history] == ["你好", "回答"]
 
 
@@ -66,7 +67,7 @@ async def test_retry_reuses_question_across_failures_and_refresh(client, monkeyp
 async def test_retry_interrupted_task(client, mock_agent, reason, expected):
     sid = str(uuid4())
     async with SessionLocal.begin() as db:
-        await service.SessionService(db).sessions.create(sid, "问题")
+        await SessionService(db).sessions.create(sid, "问题")
         db.add(Task(id="old", query="问题", status="interrupted", session_id=sid, interrupt_reason=reason))
         await db.flush()
         db.add(Message(session_id=sid, role="user", content="问题", task_id="old"))

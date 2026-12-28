@@ -5,7 +5,7 @@ import pytest
 from app.core.agent_budget import AgentBudget, current_budget
 from app.modules.agent import graph
 from app.modules.agent.subagents import search
-from app.modules.agent.trace import trace_sink
+from app.modules.agent.utils.trace import trace_sink
 
 
 def simulate(monkeypatch, replies, batches):

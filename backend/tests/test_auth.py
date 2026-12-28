@@ -3,9 +3,9 @@ from uuid import uuid4
 from app.db.models import User
 from app.db.session import SessionLocal
 from app.modules.auth.service import AccountCreationError, AuthService
-from app.modules.auth.passwords import hasher, verify_password
-from app.modules.chat.service import SessionService
-from app.modules.knowledge.service import KBService
+from app.modules.auth.utils.passwords import hasher, verify_password
+from app.modules.chat.services.session import SessionService
+from app.modules.knowledge.services.knowledge import KBService
 from app.modules.agent.tools.kb_search import kb_search
 from app.core.context import current_user
 
@@ -58,9 +58,9 @@ async def test_create_account_and_login(client):
     auth = AuthService(SessionLocal)
     password = uuid4().hex
     email = "new@example.org"
-    await auth.create_account("user", email, "新用户", password)
+    await auth.add_user(email, "新用户", password)
     with pytest.raises(AccountCreationError, match="邮箱已存在"):
-        await auth.create_account("user", email, "重复", password)
+        await auth.add_user(email, "重复", password)
     response = await client.post("/api/auth/login", json={"email": email, "password": password})
     assert response.status_code == 200
     assert response.json()["display_name"] == "新用户"

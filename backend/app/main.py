@@ -10,9 +10,9 @@ from app.core.config import settings
 from app.core.llm import close_llm_client
 from app.core.schemas import HealthResponse
 from app.db.session import SessionLocal, engine
-from app.modules.chat.task_service import TaskService
+from app.modules.chat.services.task import TaskService
 from app.modules.knowledge.retrieval.rerank import close_client
-from app.modules.skill.loader import skill_registry
+from app.modules.skill import service as skill_service
 from app.router import api_router
 
 
@@ -29,7 +29,7 @@ async def lifespan(app: FastAPI):
 
     # Skill：扫一遍目录。坏文件只警告不阻断，加载结果可在 /api/capabilities 看到
     if settings.skill_enabled:
-        skill_registry.load()
+        skill_service.initialize()
     else:
         logger.info("Skill 功能已关闭")
 

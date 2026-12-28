@@ -7,9 +7,9 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from openai.types.chat import ChatCompletionMessage
 
 from app.modules.agent import graph
-from app.modules.chat import service
-from app.modules.chat.sse import sse_service
-from app.modules.chat.task_manager import _active
+from app.modules.chat.services import runner as service
+from app.modules.chat.services.sse import sse_service
+from app.modules.chat.services.task_manager import _active
 
 
 async def test_reconnect_restores_partial_output_then_only_new_deltas(client, monkeypatch):

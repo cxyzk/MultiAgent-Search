@@ -23,10 +23,11 @@ class MessageRepository:
         )
         return result.rowcount == 1
 
-    async def list_visible(self, session_id: str, owner_id: int):
-        stmt = (
-            select(Message.role, Message.content, Message.created_at,
+    def _visible(self, session_id: str, owner_id: int):
+        return (
+            select(Message.id, Message.role, Message.content, Message.created_at,
                    Message.reasoning, Message.usage_json, Task.error, Message.task_id,
+                   Task.status,
                    select(TaskTraceEvent.task_id)
                    .where(TaskTraceEvent.task_id == Message.task_id).exists())
             .join(Session, Message.session_id == Session.id)
@@ -41,9 +42,40 @@ class MessageRepository:
                     select(Message.task_id).where(Message.session_id == session_id, Message.role == "user")
                 ),
             )
-            .order_by(Message.id.asc())
         )
-        return (await self.db.execute(stmt)).all()
+
+    async def list_visible(self, session_id: str, owner_id: int, *,
+                           before: int | None = None, limit: int = 20):
+        """按消息 ID 倒序取一页，再恢复成从早到晚的顺序。
+
+        页首如果落在回答上，会把同一轮的提问一并带上，避免问答被拆到两页。
+        """
+        stmt = self._visible(session_id, owner_id)
+        if before is not None:
+            stmt = stmt.where(Message.id < before)
+        rows = list((await self.db.execute(
+            stmt.order_by(Message.id.desc()).limit(limit + 1)
+        )).all())
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        rows.reverse()
+        if rows and rows[0].role == "assistant":
+            previous = (await self.db.execute(
+                self._visible(session_id, owner_id)
+                .where(Message.id < rows[0].id)
+                .order_by(Message.id.desc())
+                .limit(1)
+            )).first()
+            if previous and previous.role == "user" and (
+                previous.task_id is None or previous.task_id == rows[0].task_id
+            ):
+                rows.insert(0, previous)
+                has_more = (await self.db.execute(
+                    self._visible(session_id, owner_id)
+                    .where(Message.id < rows[0].id)
+                    .limit(1)
+                )).first() is not None
+        return rows, has_more
 
     async def complete_answer(self, task_id: str, reasoning: str | None,
                               usage: dict | None, urls: list[str]) -> None:

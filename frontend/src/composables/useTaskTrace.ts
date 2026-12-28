@@ -1,5 +1,5 @@
 import {reactive} from 'vue'
-import {fetchTaskTrace} from '../api/session'
+import {fetchTaskTrace} from '../api'
 import type {TaskStatus, TraceEvent} from '../types/types'
 
 export interface TraceState {

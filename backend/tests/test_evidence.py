@@ -8,9 +8,10 @@ from app.core.context import current_task, current_user
 from app.db.models import Message, User
 from app.db.session import SessionLocal
 from app.modules.agent import graph, main
-from app.modules.chat.task_manager import _active
-from app.modules.memory.evidence import recall_evidence, reference_urls
-from app.modules.memory.research import recall_research
+from app.modules.chat.services.task_manager import _active
+from app.modules.memory.tools.recall import recall_evidence
+from app.modules.memory.utils.evidence import reference_urls
+from app.modules.memory.tools.recall import recall_research
 from app.modules.knowledge.retrieval import embedding
 
 
@@ -105,7 +106,7 @@ async def test_search_preference_is_request_only_and_history_uses_traces(client,
     assert searches == ["资料"]
     history = [m["content"] for m in prompts[-1][0] if m["role"] == "assistant"]
     assert history[-3:] == ["【该轮已联网取得资料，未必能证实结论】\n回答", "回答", "回答"]
-    visible = (await client.get(f"/api/session/{sid}/messages")).json()
+    visible = (await client.get(f"/api/session/{sid}/messages")).json()["items"]
     assert [m["content"] for m in visible if m["role"] == "assistant"] == ["回答"] * 4
 
 
@@ -177,7 +178,7 @@ async def test_recall_uses_display_order_without_new_search(client, monkeypatch,
         current_task.reset(token)
 
     second = await submit(client, session_id=sid, query="刚才第二个来源怎么说？")
-    messages = (await client.get(f"/api/session/{sid}/messages")).json()
+    messages = (await client.get(f"/api/session/{sid}/messages")).json()["items"]
     assert messages[-1]["content"] == a["content"]
     trace = (await client.get(f"/api/session/{sid}/tasks/{second['task_id']}/trace")).json()
     assert trace["events"][-1]["step"] == "recall_evidence"

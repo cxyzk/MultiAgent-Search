@@ -1,7 +1,7 @@
 import {createApp} from "vue";
 import './style.css'
 import 'highlight.js/styles/github.css'
-import './theme'
+import './config/theme'
 import App from './App.vue'
 
 import router from './router'

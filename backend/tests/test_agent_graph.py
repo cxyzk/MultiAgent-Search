@@ -7,7 +7,7 @@ import pytest
 from app.core.agent_budget import ModelCallTimeout, current_budget
 from app.modules.agent import graph
 from app.modules.agent.main import run_main_agent
-from app.modules.agent.trace import trace_sink
+from app.modules.agent.utils.trace import trace_sink
 
 
 def tool_response(name, arguments):

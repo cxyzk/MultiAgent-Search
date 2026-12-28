@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 
 from .deps import MemoryServiceDep
-from .personal_service import MemoryConflict, SummaryTooLong
+from .services.personal import MemoryConflict, SummaryTooLong
 from .schemas import Document, Entry, Key, Preference
 
 router = APIRouter()
@@ -18,6 +18,8 @@ async def edit(entry: Entry, svc: MemoryServiceDep) -> Entry:
         return await svc.edit(entry)
     except MemoryConflict as exc:
         raise HTTPException(409, str(exc)) from exc
+    except SummaryTooLong as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.delete("", status_code=204)

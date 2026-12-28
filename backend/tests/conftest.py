@@ -32,7 +32,7 @@ from app.db.session import engine, SessionLocal
 from app.db.models import Base, User, AuthSession
 from app.core.context import current_user
 from app.modules.auth.deps import COOKIE
-from app.modules.auth.tokens import digest, now, TTL, issue, ACCESS_TTL
+from app.modules.auth.utils.tokens import digest, now, TTL, issue, ACCESS_TTL
 from app.core.config import settings
 from app.modules.knowledge.repositories.chunk import ChunkRepository
 
@@ -92,7 +92,7 @@ async def client():
 @pytest_asyncio.fixture
 def mock_agent(monkeypatch):
     """把 LLM 调用换成假 agent：不花钱、不联网，但照样触发回调（落库/推送都靠它）"""
-    import app.modules.chat.service as task_service_module
+    import app.modules.chat.services.runner as task_service_module
 
     async def fake_run(query, on_progress=None, history=None,
                        on_token=None, on_message=None, **kwargs):

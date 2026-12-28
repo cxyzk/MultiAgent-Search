@@ -1,14 +1,14 @@
 import json
 import pytest
-from app.modules.memory import service
+from app.modules.memory.services import history as service
 from app.core.agent_budget import AgentBudget
 from app.core.config import settings
 from app.db.models import Message
 from app.db.session import SessionLocal
 from app.modules.agent import graph
-from app.modules.chat.service import SessionService
-from app.modules.memory.service import load_history
-from app.modules.memory.context_builder import estimate_tokens, MESSAGE_OVERHEAD
+from app.modules.chat.services.session import SessionService
+from app.modules.memory.services.history import load_history
+from app.modules.memory.utils.context import estimate_tokens, MESSAGE_OVERHEAD
 
 
 @pytest.mark.parametrize("percent,expected", [(100, 10), (65, 4)])
@@ -42,18 +42,20 @@ async def test_replay_buffer_preserves_turns(db_session, monkeypatch, percent, e
 
 async def test_snapshot_keeps_prefix_and_removes_deleted_data():
     from app.core.context import current_task
-    from app.modules.memory.personal import memory_tool, with_personal_memory
+    from app.modules.memory.tools.personal import memory_tool
+    from app.modules.memory.services.context import with_personal_memory
 
     history = [{"role": "user", "content": "问题"}, {"role": "assistant", "content": "回答"}]
     load = with_personal_memory(SessionLocal, history)
     token = current_task.set({"session_id": "snapshot-test"})
     try:
-        await memory_tool("我住杭州")(action="记住", kind="事实", name="城市", value="杭州", evidence="我住杭州")
+        await memory_tool("我住杭州")(text="我住杭州。")
         first = await load(2400, AgentBudget())
-        await memory_tool("我喜欢中文")(action="记住", kind="偏好", name="语言", value="中文", evidence="我喜欢中文")
+        await memory_tool("我喜欢中文")(text="我住杭州。\n请用中文回答。")
         second = await load(2400, AgentBudget())
-        assert second[:-1] == first and "中文" in second[-1]["content"]
-        await memory_tool("忘记城市")(action="忘记", kind="事实", name="城市", evidence="忘记城市")
+        assert "杭州" in second[0]["content"] and "中文" in second[0]["content"]
+        assert second[1:] == first[1:]
+        await memory_tool("忘记城市")(text="请用中文回答。")
         third = await load(2400, AgentBudget())
         assert "杭州" not in str(third) and "中文" in str(third)
     finally:

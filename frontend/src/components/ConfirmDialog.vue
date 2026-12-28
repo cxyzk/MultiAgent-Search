@@ -5,8 +5,8 @@
       <h3 id="confirm-title">{{ title }}</h3>
       <p v-if="message" id="confirm-message">{{ message }}</p>
       <div class="dlg-actions">
-        <button type="button" autofocus @click="$emit('cancel')">取消</button>
-        <button type="button" @click="$emit('confirm')">{{ confirmText || '确定' }}</button>
+        <button type="button" autofocus @click="$emit('cancel')">{{ t('common.cancel') }}</button>
+        <button type="button" @click="$emit('confirm')">{{ confirmText || t('common.confirm') }}</button>
       </div>
     </div>
   </dialog>
@@ -14,6 +14,7 @@
 
 <script setup lang="ts">
 import {ref, watchPostEffect} from 'vue'
+import {t} from '../i18n'
 
 const props = defineProps<{
   open: boolean

@@ -1,7 +1,5 @@
 """会话与后台任务。
 
-router / session_router 接收 HTTP 请求，task_manager 调度进程内的任务。
-service.TaskRunner 编排 Agent 并控制各阶段的短事务。
-session_service 和 task_service 处理请求级操作，repositories 封装数据访问。
-sse 维护进程内的会话订阅队列。
+router 接收 HTTP 请求，services 处理会话、任务调度、Agent 执行和 SSE 推送。
+repositories 封装数据访问。
 """

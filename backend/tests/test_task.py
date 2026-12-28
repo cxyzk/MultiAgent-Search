@@ -12,9 +12,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db.models import Message, Session, Task
 from app.db.session import SessionLocal
-from app.modules.chat.service import SessionService, TaskRunner, TaskService
+from app.modules.chat.services.session import SessionService
+from app.modules.chat.services.runner import TaskRunner
+from app.modules.chat.services.task import TaskService
 from app.modules.chat.repositories.message import MessageRepository
-import app.modules.chat.service as ts
+import app.modules.chat.services.runner as ts
 
 
 def _req(session_id: str, query: str = "你好") -> SimpleNamespace:
@@ -81,7 +83,7 @@ async def test_tool_calls_jsonb_roundtrip(db_session):
     await sessions.append("jsonb", role="assistant", content="检索中", tool_calls=calls)
     assert await db_session.scalar(select(Message.tool_calls)) == calls
     assert await sessions.get_history("jsonb") == []
-    assert await sessions.list_messages("jsonb") == []
+    assert (await sessions.list_messages("jsonb"))["items"] == []
 
 
 async def test_prepare_rolls_back_session_and_task_on_message_failure(monkeypatch, db_session):

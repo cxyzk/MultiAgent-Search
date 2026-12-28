@@ -9,7 +9,8 @@ import asyncio
 
 import pytest
 
-from app.modules.chat.sse import sse_service
+from app.modules.chat.services.session import SessionService
+from app.modules.chat.services.sse import sse_service
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -58,7 +59,7 @@ async def test_session_fanout_and_disconnect():
 async def test_two_tabs_receive_one_turn(client, monkeypatch):
     import json
     import uuid
-    from app.modules.chat import service
+    from app.modules.chat.services import runner as service
 
     release = asyncio.Event()
 
@@ -72,7 +73,7 @@ async def test_two_tabs_receive_one_turn(client, monkeypatch):
     sid = str(uuid.uuid4())
     from app.db.session import SessionLocal
     async with SessionLocal() as db:
-        await service.SessionService(db).ensure_session(sid)
+        await SessionService(db).ensure_session(sid)
     tabs = [sse_service.generate(sid) for _ in range(2)]
     for tab in tabs:
         await anext(tab)
@@ -96,7 +97,7 @@ async def test_two_tabs_receive_one_turn(client, monkeypatch):
 async def test_first_question_before_stream(client, mock_agent):
     import json
     from uuid import UUID, uuid4
-    from app.modules.chat.task_manager import _active
+    from app.modules.chat.services.task_manager import _active
 
     assert (await client.post("/api/task", json={"query": "  "})).status_code == 422
     unknown = {"session_id": str(uuid4()), "query": "x"}
@@ -107,7 +108,7 @@ async def test_first_question_before_stream(client, mock_agent):
     assert response.status_code == 200
     sid, tid = response.json()["session_id"], response.json()["task_id"]
     assert UUID(sid).version == 4
-    first_message = (await client.get(f"/api/session/{sid}/messages")).json()[0]
+    first_message = (await client.get(f"/api/session/{sid}/messages")).json()["items"][0]
     assert first_message["content"] == "first"
     assert "reasoning" not in first_message
     assert "usage" not in first_message
@@ -120,7 +121,7 @@ async def test_first_question_before_stream(client, mock_agent):
         assert [e["type"] for e in events] == ["started", "result"]
     finally:
         await stream.aclose()
-    messages = (await client.get(f"/api/session/{sid}/messages")).json()
+    messages = (await client.get(f"/api/session/{sid}/messages")).json()["items"]
     assert messages[-1]["usage"]["total_tokens"] == 0
     assert "thinking_ms" not in messages[-1]["usage"]
     tasks = (await client.get(f"/api/session/{sid}/tasks")).json()
@@ -140,9 +141,9 @@ async def test_user_stop_persists_partial_answer_and_broadcasts(client, monkeypa
     import json
     from uuid import uuid4
 
-    from app.modules.agent.trace import trace_step
-    from app.modules.chat import service
-    from app.modules.chat.task_manager import _active
+    from app.modules.agent.utils.trace import trace_step
+    from app.modules.chat.services import runner as service
+    from app.modules.chat.services.task_manager import _active
 
     normal_agent = service.run_main_agent
     generating = asyncio.Event()
@@ -202,7 +203,7 @@ async def test_user_stop_persists_partial_answer_and_broadcasts(client, monkeypa
         assert tasks[0]["finished_at"].endswith("Z")
         assert buffered_trace == active_trace["events"]
         assert (await client.get(trace_url)).json() == {**active_trace, "status": "interrupted"}
-        messages = (await client.get(f"/api/session/{sid}/messages")).json()
+        messages = (await client.get(f"/api/session/{sid}/messages")).json()["items"]
         assert len(messages) == (2 if partial else 1)
         assert messages[0]["task_id"] == tid
         assert messages[0]["created_at"].endswith("Z")
@@ -228,8 +229,8 @@ async def test_task_timeout_releases_session_and_reports_error(client, monkeypat
     import json
 
     from app.core.config import settings
-    from app.modules.chat import service
-    from app.modules.chat.task_manager import _active
+    from app.modules.chat.services import runner as service
+    from app.modules.chat.services.task_manager import _active
 
     mock = service.run_main_agent
     cancelled = asyncio.Event()

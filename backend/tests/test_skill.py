@@ -3,8 +3,8 @@
 只测「纯逻辑」这段：目录扫描、frontmatter 解析、主 agent 是否真把工具挂上去。
 不依赖外部服务，也不会调 LLM。
 """
-from app.modules.skill import tool as skill_tool
-from app.modules.skill.loader import SkillRegistry, skill_registry
+from app.modules.skill.tools import load_skill as skill_tool
+from app.modules.skill.repositories.loader import SkillRegistry, skill_registry
 
 
 def test_bundled_skills_loaded():

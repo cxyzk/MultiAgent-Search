@@ -5,10 +5,10 @@ from app.core.config import settings
 from app.db.models import Message, Task, SessionMemory
 from app.db.session import SessionLocal
 from app.modules.agent import graph
-from app.modules.memory.service import load_history
+from app.modules.memory.services.history import load_history
 from app.modules.agent import main
-from app.modules.chat.service import SessionService
-from app.modules.memory.context_builder import MESSAGE_OVERHEAD, OMISSION, estimate_tokens, fit_history
+from app.modules.chat.services.session import SessionService
+from app.modules.memory.utils.context import MESSAGE_OVERHEAD, OMISSION, estimate_tokens, fit_history
 
 
 async def test_history_reads_complete_turns_across_batches(db_session, monkeypatch):
@@ -43,7 +43,7 @@ async def test_long_report_preserves_original_and_limits_followup(db_session):
     assert excerpt.startswith("开头") and excerpt.endswith("结论")
     assert OMISSION in excerpt and "�" not in excerpt
     assert sum(estimate_tokens(m["content"]) + MESSAGE_OVERHEAD for m in history) <= settings.agent_history_tokens
-    assert (await service.list_messages("report"))[-1]["content"] == report
+    assert (await service.list_messages("report"))["items"][-1]["content"] == report
 
 
 async def test_main_reserves_context_for_query_tools_and_answer(monkeypatch):

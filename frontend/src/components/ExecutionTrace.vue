@@ -1,24 +1,24 @@
 <template>
   <button v-if="(msg.streaming && !msg.text) || hasSummary" type="button" class="thinking-toggle"
           :aria-haspopup="mobile ? 'dialog' : undefined" :aria-expanded="mobile ? undefined : open"
-          :aria-label="title + '，查看思考摘要'" @click="toggle">
+          :aria-label="t('trace.viewSummary', { title })" @click="toggle">
     <TraceIcon :name="activeStep?.step ?? 'clock'"/>
     <span role="status">{{ title }}</span>
     <TraceIcon name="arrow" class="arrow"/>
   </button>
   <component v-if="open" :is="mobile ? 'dialog' : 'div'" ref="panel" :autofocus="mobile || undefined"
-             :class="{'inline-thinking': !mobile}" aria-label="思考摘要"
+             :class="{'inline-thinking': !mobile}" :aria-label="t('trace.summaryAria')"
              @click.self="closeDialog" @close="open = false">
     <section :class="mobile ? 'sheet' : 'inline-sheet'" @click.capture="closeForPreview">
       <header v-if="mobile" @pointerdown="startSwipe" @pointerup="endSwipe" @pointercancel="swipeY = undefined">
-        <button type="button" aria-label="关闭摘要" @click="closeDialog()">
+        <button type="button" :aria-label="t('trace.closeSummary')" @click="closeDialog()">
           <TraceIcon name="close"/>
         </button>
-        <h2>摘要</h2>
+        <h2>{{ t('trace.summaryTitle') }}</h2>
       </header>
       <button v-if="!mobile && (overflows || expanded)" class="expand" type="button"
               :aria-expanded="expanded" @click="toggleHeight">
-        {{ expanded ? '恢复滚动' : '全部展开' }}
+        {{ expanded ? t('trace.restoreScroll') : t('trace.expandAll') }}
       </button>
       <div ref="body" :class="mobile ? 'sheet-body' : ['inline-body', {expanded}]">
         <div ref="content" class="thought-flow">
@@ -31,20 +31,20 @@
                 <div class="step-label">
                   <span>{{ label(event.step) }}</span>
                   <small v-if="event.count != null">
-                    {{ event.count }} {{ event.step === 'kb_search' ? '条命中' : '个来源' }}
+                    {{ event.count }} {{ event.step === 'kb_search' ? t('trace.hits') : t('trace.sources') }}
                   </small>
                 </div>
-                <small class="step-status">{{ statusLabels[status] }}</small>
+                <small class="step-status">{{ statusLabel(status) }}</small>
                 <small v-if="event.duration_ms != null">{{ duration(event.duration_ms) }}</small>
               </li>
             </ol>
           </template>
-          <p v-if="trace?.requests && !rows.length" role="status">正在加载步骤…</p>
+          <p v-if="trace?.requests && !rows.length" role="status">{{ t('trace.loading') }}</p>
           <p v-else-if="trace?.failed" role="alert">
-            步骤加载失败 <button type="button" @click="load">重试</button>
+            {{ t('trace.loadFailed') }} <button type="button" @click="load">{{ t('common.retry') }}</button>
           </p>
           <p v-else-if="!rows.length && !msg.reasoning" role="status">
-            {{ msg.streaming ? title : '暂无步骤记录' }}
+            {{ msg.streaming ? title : t('trace.empty') }}
           </p>
         </div>
       </div>
@@ -57,6 +57,7 @@ import {computed, ref, watch} from 'vue'
 import type {ChatMessage, TraceEvent, TraceStatus} from '../types/types'
 import type {TraceState} from '../composables/useTaskTrace'
 import TraceIcon from './TraceIcon.vue'
+import {t, type MessageKey} from '../i18n'
 
 const props = defineProps<{msg: ChatMessage; trace?: TraceState; mobile: boolean}>()
 const emit = defineEmits<{load: [taskId: string]; resizeThinking: []}>()
@@ -136,40 +137,44 @@ function endSwipe(event: PointerEvent) {
   swipeY = undefined
 }
 
-const labels: Record<string, string> = {
-  tavily_search: '网络搜索',
-  search_agent: '深入搜索',
-  weather_agent: '分析天气',
-  get_weather: '查询天气',
-  kb_search: '检索知识库',
-  fetch_url: '读取网页正文',
-  session_summary: '整理会话记忆',
-  manage_memory: '管理长期记忆',
-  recall_research: '查找历史研究',
-  recall_evidence: '查找历史来源',
-  load_skill: '加载技能',
-  plan: '规划查询',
-  search: '搜索网页',
-  supplement: '补充搜索',
-  assess: '评估证据',
+const stepKeys: Record<string, MessageKey> = {
+  tavily_search: 'trace.step.tavily_search',
+  search_agent: 'trace.step.search_agent',
+  weather_agent: 'trace.step.weather_agent',
+  get_weather: 'trace.step.get_weather',
+  kb_search: 'trace.step.kb_search',
+  fetch_url: 'trace.step.fetch_url',
+  session_summary: 'trace.step.session_summary',
+  manage_memory: 'trace.step.manage_memory',
+  recall_research: 'trace.step.recall_research',
+  recall_evidence: 'trace.step.recall_evidence',
+  load_skill: 'trace.step.load_skill',
+  plan: 'trace.step.plan',
+  search: 'trace.step.search',
+  supplement: 'trace.step.supplement',
+  assess: 'trace.step.assess',
 }
 
-const statusLabels: Record<TraceStatus, string> = {
-  running: '进行中',
-  done: '完成',
-  partial: '部分完成',
-  empty: '无结果',
-  error: '失败',
-  timeout: '超时',
-  interrupted: '中断',
+const statusKeys: Record<TraceStatus, MessageKey> = {
+  running: 'trace.status.running',
+  done: 'trace.status.done',
+  partial: 'trace.status.partial',
+  empty: 'trace.status.empty',
+  error: 'trace.status.error',
+  timeout: 'trace.status.timeout',
+  interrupted: 'trace.status.interrupted',
 }
 
 function label(step: string): string {
-  return Object.prototype.hasOwnProperty.call(labels, step) ? labels[step] : '调用工具'
+  return Object.prototype.hasOwnProperty.call(stepKeys, step) ? t(stepKeys[step]!) : t('trace.step.default')
+}
+
+function statusLabel(status: TraceStatus): string {
+  return t(statusKeys[status])
 }
 
 function duration(ms: number): string {
-  return ms < 1000 ? `${ms} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`
+  return ms < 1000 ? t('trace.duration.ms', { n: ms }) : t('trace.duration.s', { n: (ms / 1000).toFixed(1) })
 }
 
 const rows = computed(() => {
@@ -227,13 +232,13 @@ const activeStep = computed(() => props.msg.streaming && props.trace?.status ===
 
 const title = computed(() => {
   const {streaming, text, stopped, kind, reasoningSeconds} = props.msg
-  if (activeStep.value) return '正在' + label(activeStep.value.step) + '…'
-  if (streaming && !text) return rows.value.length ? '正在整理回答…' : '思考中…'
+  if (activeStep.value) return t('trace.title.active', { step: label(activeStep.value.step) })
+  if (streaming && !text) return rows.value.length ? t('trace.title.preparing') : t('trace.title.thinking')
   const status = props.msg.taskStatus ?? props.trace?.status
-  if (stopped || status === 'interrupted') return '思考已中断'
-  if (kind === 'error') return '查看思考过程'
-  if (status === 'error') return '回答未完成'
-  return reasoningSeconds ? `已思考 ${reasoningSeconds} 秒` : '已思考'
+  if (stopped || status === 'interrupted') return t('trace.title.interrupted')
+  if (kind === 'error') return t('trace.title.viewProcess')
+  if (status === 'error') return t('trace.title.incomplete')
+  return reasoningSeconds ? t('trace.title.thoughtFor', { n: reasoningSeconds }) : t('trace.title.thought')
 })
 </script>
 
@@ -475,7 +480,7 @@ li > small:last-child:not(.step-status) {
 
   .sheet {
     width: 100%;
-    height: 50dvh;
+    height: 55dvh;
     min-height: min(340px, 80dvh);
     max-height: 80dvh;
     border-radius: 28px 28px 0 0;

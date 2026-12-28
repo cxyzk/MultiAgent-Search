@@ -6,13 +6,30 @@
          响应式断点（768px）永远不生效，字体也会被缩得很小 -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"/>
     <meta name="theme-color" content="#ffffff"/>
+    <link rel="preconnect" href="https://fonts.googleapis.com"/>
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap"/>
     <script>
       (() => {
-        let mode
-        try { mode = localStorage.getItem('theme') } catch {}
+        const fonts = {
+          system: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
+          inter: '"Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif',
+          'google-sans': '"Google Sans", "Google Sans Flex", "Product Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif',
+        }
+        const sizes = [12, 13, 14, 15, 16, 18, 20]
+        let mode, font, size, lang
+        try {
+          mode = localStorage.getItem('theme')
+          font = localStorage.getItem('fontFamily')
+          size = Number(localStorage.getItem('fontSize'))
+          lang = localStorage.getItem('locale')
+        } catch {}
         const dark = mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
         document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
         document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+        if (lang === 'en' || lang === 'zh-CN') document.documentElement.lang = lang
+        if (font && fonts[font]) document.documentElement.style.setProperty('--app-font-family', fonts[font])
+        if (sizes.includes(size)) document.documentElement.style.setProperty('--app-font-size', size + 'px')
       })()
     </script>
     <title>MultiAgent-Search</title>

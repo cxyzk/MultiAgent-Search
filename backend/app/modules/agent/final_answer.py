@@ -6,9 +6,9 @@ from datetime import date
 from pydantic import HttpUrl, ValidationError
 
 from app.core.config import settings
-from app.modules.memory.context_builder import MESSAGE_OVERHEAD, estimate_tokens
+from app.modules.memory.utils.context import MESSAGE_OVERHEAD, estimate_tokens
 from .prompts import FINAL_ANSWER_PROMPT, render
-from .tool_markup import clean_tool_text
+from .utils.tool_markup import clean_tool_text
 
 _PRIORITY = {"fetch_url": 3, "kb_search": 3, "search_agent": 2, "tavily_search": 1, "recall_evidence": 0}
 
@@ -102,6 +102,11 @@ def final_request(messages: list[dict]) -> tuple[list[dict], list[str]]:
                  - estimate_tokens(prompt) - estimate_tokens(_dump(payload)) - 2 * MESSAGE_OVERHEAD)
     # 仅选用最近三轮问答，不携带系统消息、账号记忆或本轮调用链。
     history = messages[1:current]
+    previous = next((m["content"] for m in history
+                     if m["role"] == "assistant" and m["content"].startswith("上次会话")), "")
+    if previous:
+        payload["previous"] = _excerpt(previous, 500)
+        remaining -= estimate_tokens(_dump(payload["previous"]))
     for i in reversed(range(len(history))):
         if history[i]["role"] != "user":
             continue

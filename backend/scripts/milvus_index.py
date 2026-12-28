@@ -6,7 +6,7 @@ from collections import Counter
 from app.core.config import settings
 from app.db.milvus import milvus
 from app.db.session import SessionLocal, engine
-from app.modules.knowledge.indexing import IndexService
+from app.modules.knowledge.services.indexing import IndexService
 
 
 async def main():

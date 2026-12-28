@@ -7,8 +7,9 @@
    3. 加深色只需在下方追加 html[data-theme="dark"] 覆盖同名变量
    ============================================================ */
 :root {
+    --app-font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --app-font-size: 16px;
     --theme-light: #fff;
-    --theme-dark: #222222;
     --settings-canvas: #efefef;
     --send-bg: #191919;
     --theme-switch-track: #e7e7e7;
@@ -21,12 +22,12 @@
     --bg:                #fff;
     --bg-sunken:         #f9fafb;                     /* 侧边栏、分组吸顶条 */
     --bg-raised:         #fff;                        /* 弹窗、菜单、输入框 */
-    --bg-inset:          #f6f8fa;                     /* 代码块 */
-    --bg-hover:          #f3f4f6;
-    --bg-hover-strong:   #e9ebef;                     /* 列表整行 hover */
-    --composer-menu-hover: #e8e8e8;
-    --bg-hover-inset:    rgba(15, 23, 42, 0.07);      /* 代码块内按钮 hover */
-    --bg-active:         #e5e7eb;
+    --bg-inset:          #f5f5f5;                     /* 代码块 */
+    --bg-hover:          #e7e7e7;
+    --bg-hover-strong:   #e7e7e7;                     /* 列表整行 hover */
+    --composer-menu-hover: #e7e7e7;
+    --bg-hover-inset:    #e7e7e7;                     /* 搜索框、分段开关 */
+    --bg-active:         #e7e7e7;
 
     /* 文字 */
     --text-1:            #0f1115;
@@ -45,12 +46,10 @@
     --accent-brand:         #3964FE;                 /* 选中/激活态文字：会话标题、标签、开关 */
     --accent-wash:          #edf3fe;                 /* 用户气泡、标签选中底 */
     --accent-wash-faint:    #eff6ff;                 /* 开关激活、拖拽悬停：最淡一档 */
-    --accent-wash-active:   #e3e3e3;                 /* 侧栏当前会话选中底（参考 Claude 中性灰） */
+    --accent-wash-active:   #e7e7e7;                 /* 侧栏当前会话选中底 */
     --avatar-bg:            #c96442;                 /* 账号头像底色（Claude 陶土橙） */
     --avatar-text:          #fff;                    /* 账号头像文字色 */
-    --accent-wash-strong:   #dbeafe;                 /* 开关 hover */
     --accent-border:        #bfdbfe;
-    --accent-border-strong: #93c5fd;
     --accent-ring:          rgba(59, 130, 246, 0.15);
     --accent-grip:          rgba(59, 130, 246, 0.35);
     --on-accent:            #fff;
@@ -63,13 +62,11 @@
     --danger-wash-weak:  #fef2f2;
     --success:           #22c55e;
     --success-text:      #16a34a;
-    --warning-wash:      #fef3c7;
     --partial-text:      #6656a5;
     --trace-violet:      #7355bd;
     --trace-blue:        #346aca;
     --trace-green:       #23834e;
     --trace-teal:        #087f8c;
-    --warning-text:      #92400e;
 
     /* 结构 */
     --mask:            rgba(17, 24, 39, 0.45);
@@ -77,7 +74,6 @@
     --shadow-color-1:  rgba(0, 0, 0, 0.04);
     --shadow-color-2:  rgba(0, 0, 0, 0.08);
     --shadow-color-3:  rgba(0, 0, 0, 0.2);
-    --highlight-line:  rgba(255, 255, 255, 0.8);
     --toast-bg:        #000;
     --toast-text:      #fff;
 }
@@ -115,9 +111,7 @@ html[data-theme="dark"] {
     --accent-wash-active: #3a3a3a;
     --avatar-bg: #d97757;
     --avatar-text: #141413;
-    --accent-wash-strong: #354a65;
     --accent-border: #465f82;
-    --accent-border-strong: #6384ae;
     --accent-ring: rgb(130 176 255 / 25%);
     --accent-grip: rgb(130 176 255 / 50%);
     --on-accent: #101827;
@@ -128,16 +122,13 @@ html[data-theme="dark"] {
     --danger-wash-weak: #382323;
     --success: #54da8c;
     --success-text: #72db9f;
-    --warning-wash: #41341d;
     --partial-text: #c1b5fa;
     --trace-violet: #b8a1ff;
     --trace-blue: #8db7ff;
     --trace-green: #70d99b;
     --trace-teal: #62ceda;
-    --warning-text: #ffd78d;
     --mask: rgb(0 0 0 / 60%);
     --scroll-thumb: rgb(255 255 255 / 20%);
-    --highlight-line: rgb(255 255 255 / 8%);
     --toast-bg: #ececec;
     --toast-text: #191919;
 }
@@ -166,7 +157,8 @@ html {
 
 body {
     margin: 0;
-    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-family: var(--app-font-family);
+    font-size: var(--app-font-size);
     background: var(--bg);
     /* 全局文字色：所有没单独指定颜色的元素都继承这里 */
     color: var(--text-1);

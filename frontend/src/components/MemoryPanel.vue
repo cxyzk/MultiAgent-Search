@@ -3,6 +3,7 @@ import {onBeforeRouteLeave} from 'vue-router'
 import {computed, nextTick, onBeforeUnmount, onMounted, ref} from 'vue'
 import {isAxiosError} from 'axios'
 import request from '../api'
+import {locale, t} from '../i18n'
 
 const emit = defineEmits<{close: []}>()
 const dialog = ref<HTMLDialogElement>()
@@ -11,13 +12,13 @@ const editing = ref(false)
 const busy = ref(false)
 const loading = ref(false)
 const error = ref('')
-type Summary = {text: string; revision: string; updated_at?: string | null}
-const saved = ref<Summary>({text: '', revision: ''})
+type Summary = {text: string; revision: string; updated_at?: string | null; limit?: number}
+const saved = ref<Summary>({text: '', revision: '', limit: 10000})
 const draft = ref('')
 const dirty = computed(() => saved.value.text !== draft.value)
-const limit = computed(() => Math.max(32000, saved.value.text.length))
+const limit = computed(() => Math.max(saved.value.limit ?? 10000, saved.value.text.length))
 
-// 摘要既可以是自由文本，也可以包含服务端生成的分组标题。
+// 摘要按整篇保存，展示时按空行分段。
 const sections = computed(() => saved.value.text.split(/\n{2,}/).filter(Boolean).map(block => {
   const [first, ...lines] = block.split('\n')
   const heading = first.match(/^#{1,4}\s+(.+)$/)?.[1]
@@ -30,10 +31,10 @@ const updated = computed(() => {
   if (!saved.value.updated_at) return ''
   const date = new Date(saved.value.updated_at)
   const minutes = Math.floor((Date.now() - date.getTime()) / 60000)
-  if (minutes < 1) return '刚刚更新'
-  if (minutes < 60) return '更新于 ' + minutes + ' 分钟前'
-  if (minutes < 1440) return '更新于 ' + Math.floor(minutes / 60) + ' 小时前'
-  return '更新于 ' + date.toLocaleDateString('zh-CN')
+  if (minutes < 1) return t('memory.justUpdated')
+  if (minutes < 60) return t('memory.updatedMinAgo', { n: minutes })
+  if (minutes < 1440) return t('memory.updatedHourAgo', { n: Math.floor(minutes / 60) })
+  return t('memory.updatedAt', { date: date.toLocaleDateString(locale.value) })
 })
 
 async function edit() {
@@ -51,15 +52,15 @@ function cancelEdit() {
 
 function canLeave() {
   if (busy.value && !loading.value) return false
-  return !dirty.value || window.confirm('放弃未保存的修改？')
+  return !dirty.value || window.confirm(t('memory.confirmDiscard'))
 }
 
 onBeforeRouteLeave(canLeave)
 
 async function sync(save = false) {
   if (busy.value) return
-  if (save && !draft.value.trim() && !window.confirm('清空全部长期记忆？历史聊天仍会保留。')) return
-  if (!save && dirty.value && !window.confirm('重新加载将放弃草稿，继续吗？')) return
+  if (save && !draft.value.trim() && !window.confirm(t('memory.confirmClear'))) return
+  if (!save && dirty.value && !window.confirm(t('memory.confirmReload'))) return
   busy.value = true
   error.value = ''
   try {
@@ -73,7 +74,9 @@ async function sync(save = false) {
     editing.value = false
   } catch (e) {
     error.value = isAxiosError(e) && e.response?.status === 409
-      ? '记忆已在其他地方更新。请先复制草稿，再重新加载。' : '操作失败，请重试。'
+      ? t('memory.conflict')
+      : isAxiosError(e) && e.response?.status === 422
+        ? t('memory.tooLong') : t('memory.opFailed')
   } finally {
     loading.value = false
     busy.value = false
@@ -90,37 +93,37 @@ onBeforeUnmount(() => dialog.value?.close())
 <template>
   <dialog ref="dialog" aria-labelledby="summary-title" @cancel.prevent.stop="emit('close')">
     <header>
-      <h2 id="summary-title">记忆摘要</h2>
+      <h2 id="summary-title">{{ t('memory.title') }}</h2>
       <small v-if="updated">{{ updated }}</small>
-      <button v-if="!editing && saved.revision" :disabled="busy" @click="edit">编辑</button>
-      <button class="close" aria-label="关闭记忆摘要" @click="emit('close')">
+      <button v-if="!editing && saved.revision" :disabled="busy" @click="edit">{{ t('common.edit') }}</button>
+      <button class="close" :aria-label="t('memory.close')" @click="emit('close')">
         <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
           <path d="m5 5 14 14M19 5 5 19" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
         </svg>
       </button>
     </header>
-    <div v-if="error" role="alert">{{ error }} <button :disabled="busy" @click="sync()">重新加载</button></div>
+    <div v-if="error" role="alert">{{ error }} <button :disabled="busy" @click="sync()">{{ t('common.reload') }}</button></div>
     <template v-if="editing">
-      <textarea ref="editor" v-model="draft" aria-label="记忆摘要全文" :readonly="busy" :maxlength="limit"
-                placeholder="写下希望助手记住的内容…"
+      <textarea ref="editor" v-model="draft" :aria-label="t('memory.editorAria')" :readonly="busy" :maxlength="limit"
+                :placeholder="t('memory.placeholder')"
                 @keydown.ctrl.enter.prevent="dirty && sync(true)" @keydown.meta.enter.prevent="dirty && sync(true)"/>
       <footer>
-        <small>{{ dirty ? '尚未保存 · ' : '' }}{{ draft.length }} 字</small>
-        <button :disabled="busy" @click="cancelEdit">取消</button>
+        <small>{{ dirty ? t('memory.unsaved') : '' }}{{ t('memory.charCount', { n: draft.length, limit: saved.limit ?? 10000 }) }}</small>
+        <button :disabled="busy" @click="cancelEdit">{{ t('common.cancel') }}</button>
         <button class="save" :disabled="busy || !dirty" @click="sync(true)">
-          {{ busy && !loading ? '保存中…' : '保存' }}
+          {{ busy && !loading ? t('common.saving') : t('common.save') }}
         </button>
       </footer>
     </template>
-    <article v-else tabindex="0" aria-label="已保存的记忆" :aria-busy="loading">
-      <p v-if="loading" role="status">正在读取记忆…</p>
+    <article v-else tabindex="0" :aria-label="t('memory.savedAria')" :aria-busy="loading">
+      <p v-if="loading" role="status">{{ t('memory.loading') }}</p>
       <template v-else-if="saved.text">
         <section v-for="(section, index) in sections" :key="index">
-          <h3 v-if="section.title || index === 0">{{ section.title || '概览' }}</h3>
+          <h3 v-if="section.title || index === 0">{{ section.title || t('memory.overview') }}</h3>
           <p>{{ section.content }}</p>
         </section>
       </template>
-      <p v-else-if="!error">还没有保存的记忆。点击「编辑」添加你的偏好或项目背景。</p>
+      <p v-else-if="!error">{{ t('memory.empty') }}</p>
     </article>
   </dialog>
 </template>

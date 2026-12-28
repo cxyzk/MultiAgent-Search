@@ -13,11 +13,11 @@ from app.db.milvus import IndexUnavailable, milvus
 from app.db.models import DocumentIndex
 from app.db.session import SessionLocal
 from app.modules.agent.tools.kb_search import kb_search
-from app.modules.knowledge.indexing import IndexService
+from app.modules.knowledge.services.indexing import IndexService
 from app.modules.knowledge.repositories.chunk import ChunkRepository
 from app.modules.knowledge.retrieval import embedding
 from app.modules.knowledge.retrieval.factory import get_retriever
-from app.modules.knowledge.service import KBService, reindex_embeddings
+from app.modules.knowledge.services.knowledge import KBService, reindex_embeddings
 
 pytestmark = pytest.mark.skipif(not os.getenv("TEST_MILVUS_URI"), reason="需要独立 Milvus Standalone 测试服务")
 

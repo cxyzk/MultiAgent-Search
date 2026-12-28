@@ -1,19 +1,29 @@
 import {createRouter, createWebHistory} from 'vue-router'
 import ChatView from './views/ChatView.vue'
-import {settingsSections} from './settings'
+import RegisterView from './views/RegisterView.vue'
+import SettingsView from './views/SettingsView.vue'
+import {settingsSections} from './config/settings'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    {path: '/register', name: 'register', component: RegisterView},
     {
-      path: `/settings/:section(${settingsSections.join('|')})?`,
-      name: 'settings', component: ChatView, meta: {settings: true},
+      // 聊天页面作为父级保留，打开和关闭设置时保留草稿、滚动位置和消息连接。
+      path: '/:pathMatch(.*)*',
+      name: 'chat',
+      component: ChatView,
+      children: [
+        {
+          path: `/settings/:section(${settingsSections.join('|')})?`,
+          name: 'settings', component: SettingsView, meta: {settings: true},
+        },
+        {
+          path: '/settings/personalization/memory',
+          name: 'memory-summary', component: SettingsView, meta: {settings: true},
+        },
+      ],
     },
-    {
-      path: '/settings/personalization/memory',
-      name: 'memory-summary', component: ChatView, meta: {settings: true},
-    },
-    {path: '/:pathMatch(.*)*', name: 'chat', component: ChatView},
   ],
 })
 

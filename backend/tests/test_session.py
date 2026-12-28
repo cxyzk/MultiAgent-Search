@@ -2,7 +2,7 @@ import pytest
 
 from app.db.models import Session as SessionModel
 from app.db.session import SessionLocal
-from app.modules.chat.service import SessionService
+from app.modules.chat.services.session import SessionService
 
 
 @pytest.mark.asyncio(loop_scope="session")

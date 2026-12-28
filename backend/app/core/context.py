@@ -7,4 +7,5 @@ from app.db.models import User
 current_user: ContextVar[User] = ContextVar("current_user")
 
 memory_refs: ContextVar[list[dict] | None] = ContextVar("memory_refs", default=None)
+memory_changes: ContextVar[list[dict] | None] = ContextVar("memory_changes", default=None)
 current_task: ContextVar[dict | None] = ContextVar("current_task", default=None)

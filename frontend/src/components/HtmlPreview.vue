@@ -13,16 +13,16 @@
       <div class="pv-resizer" @pointerdown="onResizeStart"></div>
 
       <header class="pv-head">
-        <span class="pv-title">HTML 预览</span>
+        <span class="pv-title">{{ t('preview.title') }}</span>
         <div class="pv-actions">
-          <button type="button" class="pv-btn" title="重新运行" @click="reload">
+          <button type="button" class="pv-btn" :title="t('preview.reload')" @click="reload">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                  stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
               <path d="M21 3v6h-6"/>
             </svg>
           </button>
-          <button type="button" class="pv-btn" title="新窗口打开" @click="openInNewTab">
+          <button type="button" class="pv-btn" :title="t('preview.openTab')" @click="openInNewTab">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                  stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 4h6v6"/>
@@ -30,7 +30,7 @@
               <path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>
             </svg>
           </button>
-          <button type="button" class="pv-btn" title="关闭（Esc）" @click="emit('close')">
+          <button type="button" class="pv-btn" :title="t('preview.close')" @click="emit('close')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                  stroke-linecap="round">
               <path d="M6 6l12 12M18 6L6 18"/>
@@ -45,20 +45,34 @@
       <iframe
           :key="reloadKey"
           class="pv-frame"
-          :srcdoc="code"
+          :srcdoc="previewCode"
           sandbox="allow-scripts allow-modals allow-forms allow-popups"
           referrerpolicy="no-referrer"
-          title="HTML 预览"
+          :title="t('preview.title')"
       ></iframe>
     </div>
   </transition>
 </template>
 
 <script setup lang="ts">
-import {ref, watch, onMounted, onBeforeUnmount} from 'vue'
+import {computed, ref, watch, onMounted, onBeforeUnmount} from 'vue'
+import {resolvedTheme} from '../config/theme'
+import {t} from '../i18n'
 
 const props = defineProps<{ open: boolean; code: string }>()
 const emit = defineEmits<{ close: [] }>()
+
+// 为预览 iframe 注入与主站一致的 color-scheme 和滚动条配色，避免深色模式下出现刺眼的白底滚动条
+const previewCode = computed(() => {
+  const isDark = resolvedTheme.value === 'dark'
+  const scheme = isDark ? 'dark' : 'light'
+  const thumb = isDark ? 'rgb(255 255 255 / 20%)' : 'rgba(0, 0, 0, 0.14)'
+  const inject = `<style>:root{color-scheme:${scheme};scrollbar-color:${thumb} transparent;}</style>`
+  if (/<\/head>/i.test(props.code)) {
+    return props.code.replace(/<\/head>/i, `${inject}</head>`)
+  }
+  return inject + props.code
+})
 
 const MIN_W = 360
 const DEFAULT_W = 560
@@ -251,7 +265,7 @@ onBeforeUnmount(() => {
   display: block;
   width: 100%;
   border: none;
-  background: #fff;
+  background: var(--bg);
 }
 
 /* 右侧负边距逐渐释放分栏空间，聊天区跟随分隔线，iframe 始终按目标宽度排版。 */

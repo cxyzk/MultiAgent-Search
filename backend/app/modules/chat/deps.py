@@ -6,9 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.session import get_db, get_session_factory
 from app.modules.auth.deps import CurrentUserDep
-from .session_service import SessionService
-from .task_manager import TaskManager
-from .task_service import TaskService
+from .services.session import SessionService
+from .services.task_manager import TaskManager
+from .services.task import TaskService
 
 DbFactoryDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
 

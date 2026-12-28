@@ -54,3 +54,6 @@ class PersonalMemoryRepository:
         self.db.add_all(UserMemory(owner_id=self.owner_id, kind=kind, name=name, value=value)
                         for kind, name, value in entries)
         await self.db.flush()
+
+    async def save(self, text: str) -> None:
+        await self.replace_all([("事实", "摘要", text)] if text else [])

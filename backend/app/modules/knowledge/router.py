@@ -6,7 +6,7 @@ from .deps import KBServiceDep
 from .schemas import (
     DocumentDetail, DocumentItem, DocumentUploadResponse, SearchRequest, SearchResponse,
 )
-from .service import InvalidDocument
+from .services.indexing import InvalidDocument
 
 router = APIRouter()
 MAX_FILE_BYTES = 5 * 1024 * 1024

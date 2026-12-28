@@ -7,7 +7,7 @@ from app.db.milvus import IndexUnavailable
 from app.modules.agent.tools.kb_search import kb_search
 from app.modules.knowledge.repositories.chunk import ChunkRepository
 from app.modules.knowledge.retrieval import candidates, embedding, reranked_retriever
-from app.modules.knowledge.service import KBService
+from app.modules.knowledge.services.knowledge import KBService
 
 
 @pytest.mark.parametrize("query", ["ORA-00942", "Redis 分布式锁如何续期？", "asyncio.TaskGroup", "帮我查一下 E1234"])
