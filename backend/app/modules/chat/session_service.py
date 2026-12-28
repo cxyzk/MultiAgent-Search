@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.context import current_user
 from app.db.session import transaction
+from app.modules.agent.tool_markup import clean_tool_text
 from app.modules.memory.service import recent_history
 from .repositories.message import MessageRepository
 from .repositories.session import SessionRepository
@@ -49,6 +50,13 @@ class SessionService:
         rows = await self.messages.list_visible(session_id, self.sessions.owner_id)
         result: list[dict] = []
         for role, content, created_at, reasoning, usage_json, task_error, task_id, has_trace in rows:
+            # 兼容修复前保存的异常回答，不修改原始记录或用户输入。
+            if role == "assistant":
+                content = clean_tool_text(content)
+                if not content.strip():
+                    content = "这次回答生成异常，请重新提问。"
+                if reasoning:
+                    reasoning = clean_tool_text(reasoning)
             item = {"role": role, "content": content, "created_at": created_at}
             if task_id:
                 item["task_id"] = task_id

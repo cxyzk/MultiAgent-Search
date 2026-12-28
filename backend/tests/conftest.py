@@ -132,6 +132,10 @@ def chunk_store(monkeypatch, tmp_path):
                 if visible.get(r["document_id"]) == r["version"]
                 and (not dense or r["chunk_id"] in vectors)][:limit]
 
+    async def neighbors(self, positions):
+        return [r for r in records.values() if (r["document_id"], r["version"], r["seq"]) in positions]
+
+    monkeypatch.setattr(ChunkRepository, "neighbors", neighbors)
     for method in (put_text, put_vectors, read, delete, search):
         monkeypatch.setattr(ChunkRepository, method.__name__, method)
     return records

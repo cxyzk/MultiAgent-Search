@@ -97,7 +97,12 @@ async def test_graph_finalizes_without_tools_at_round_limit(monkeypatch):
         if tools:
             return tool_response("lookup", {})
         assert agent_name == "test"
-        assert sum(message["role"] == "tool" for message in messages) == graph.MAX_ROUNDS
+        assert [m["role"] for m in messages] == ["system", "user"]
+        assert "检索已结束" in messages[0]["content"]
+        assert "test prompt" not in messages[0]["content"]
+        data = json.loads(messages[1]["content"])
+        assert data["question"] == "question"
+        assert [json.loads(row) for row in data["evidence"]] == [{"citations": [citation]}]
         return "finished", [], {"role": "assistant", "content": "finished"}
 
     monkeypatch.setattr(graph, "_call_model", call_model)
@@ -142,7 +147,8 @@ async def test_tool_timeout_and_shared_tool_limit(monkeypatch):
                 calls.append(call)
                 declarations.extend(msg["tool_calls"])
             return "", calls, {"role": "assistant", "content": "", "tool_calls": declarations}
-        results = [json.loads(msg["content"]) for msg in messages if msg["role"] == "tool"]
+        assert [m["role"] for m in messages] == ["system", "user"]
+        results = [json.loads(row) for row in json.loads(messages[1]["content"])["evidence"]]
         assert results == [
             {"error": "工具 lookup 执行超时"},
             {"index": 2},

@@ -97,18 +97,17 @@ async def test_fetch_url_keeps_json_string_whitespace(monkeypatch):
     assert (await webpage.fetch_url("https://example.org/"))["content"] == '{"text": "a  b"}'
 
 
-@pytest.mark.parametrize("allowed", [True, False])
-async def test_main_registers_fetch_url_as_a_plain_online_tool(monkeypatch, allowed):
+@pytest.mark.parametrize("preference", [None, "prefer_search"])
+async def test_main_registers_fetch_url_as_a_plain_online_tool(monkeypatch, preference):
     async def run_graph(**kwargs):
-        assert ("fetch_url" in kwargs["tool_map"]) == allowed
-        assert ("fetch_url" in {tool["function"]["name"] for tool in kwargs["tools"]}) == allowed
-        for name in ("tavily_search", "search_agent"):
-            assert (name in kwargs["tool_map"]) == allowed
-            assert (name in {tool["function"]["name"] for tool in kwargs["tools"]}) == allowed
+        online = {"fetch_url", "tavily_search", "search_agent"}
+        assert online <= kwargs["tool_map"].keys()
+        assert online <= {tool["function"]["name"] for tool in kwargs["tools"]}
+        assert ("本次请求偏好联网查证" in kwargs["system_prompt"]) == (preference is not None)
         assert "search_agent" in kwargs["delegating_tools"]
         assert "tavily_search" not in kwargs["delegating_tools"]
         assert "fetch_url" not in kwargs["delegating_tools"]
         return "ok"
 
     monkeypatch.setattr(main, "run_agent_graph", run_graph)
-    assert await main.run_main_agent("read a page", allow_search=allowed) == "ok"
+    assert await main.run_main_agent("read a page", search_preference=preference) == "ok"

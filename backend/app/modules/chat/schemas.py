@@ -12,7 +12,7 @@ class TaskRequest(BaseModel):
         pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
     )
     deep_think: bool = False
-    web_search: bool = False
+    search_preference: Literal["prefer_search"] | None = None
 
 
 class TaskResponse(BaseModel):
@@ -91,3 +91,5 @@ class TaskItem(BaseModel):
     error: str | None
     created_at: AwareDatetime
     finished_at: AwareDatetime | None
+    deep_think: bool | None = None
+    interrupt_reason: str | None = None

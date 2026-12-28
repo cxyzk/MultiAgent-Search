@@ -41,6 +41,18 @@ class ChunkRepository:
     async def put_text(self, rows: list[dict]):
         await milvus.run(lambda c: _store(c, settings.milvus_text_collection, rows), write=True)
 
+    async def neighbors(self, positions: set[tuple[str, int, int]]):
+        """按同文档、同版本、相邻序号一次取回原文，不假设旧数据的主键连续。"""
+        if not positions:
+            return []
+        expr = " or ".join(
+            f"({_where(doc, version)} and seq == {int(seq)})"
+            for doc, version, seq in sorted(positions)
+        )
+        return await milvus.run(lambda client: _select(
+            client, settings.milvus_text_collection, expr, TEXT_FIELDS, limit=len(positions),
+        ))
+
     async def put_vectors(self, rows: list[dict], vectors: list[list[float]]):
         data = [
             dict(chunk_id=row["chunk_id"], document_id=row["document_id"], version=row["version"], dense=vector)

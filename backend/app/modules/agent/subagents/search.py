@@ -306,7 +306,7 @@ def build_search_graph():
     builder.add_conditional_edges("fetch_page", after_fetch_page)
     builder.add_conditional_edges("supplement", after_supplement)
     builder.add_edge("finish", END)
-    return builder.compile()
+    return builder.compile(checkpointer=False)
 
 
 search_graph = build_search_graph()

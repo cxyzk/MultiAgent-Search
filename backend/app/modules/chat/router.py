@@ -7,9 +7,10 @@ from fastapi.responses import StreamingResponse
 from app.modules.auth.deps import AuthServiceDep, read_token
 from .deps import TaskManagerDep
 from .schemas import StopTaskResponse, TaskRequest, TaskResponse
+from .service import RetryConflict
 from .session_service import SessionNotFound
 from .sse import sse_service
-from .task_manager import SessionBusy, TaskNotFound
+from .task_manager import RetryRequest, SessionBusy, TaskNotFound
 
 router = APIRouter()
 
@@ -23,6 +24,19 @@ async def create_task(req: TaskRequest, manager: TaskManagerDep) -> TaskResponse
         raise HTTPException(404, "会话不存在") from exc
     except SessionBusy as exc:
         raise HTTPException(409, "当前会话正在生成回答") from exc
+
+
+@router.post("/session/{session_id}/tasks/{last_id}/retry")
+async def retry_task(session_id: str, last_id: str, manager: TaskManagerDep) -> TaskResponse:
+    """仅允许对当前会话最后一次失败或意外中断的任务原地重新生成。"""
+    try:
+        return await manager.start(RetryRequest(session_id, last_id))
+    except SessionNotFound as exc:
+        raise HTTPException(404, "会话不存在") from exc
+    except SessionBusy as exc:
+        raise HTTPException(409, "当前会话正在生成回答") from exc
+    except RetryConflict as exc:
+        raise HTTPException(409, "当前任务已更新或不可重试") from exc
 
 
 @router.post("/session/{session_id}/tasks/{task_id}/stop")

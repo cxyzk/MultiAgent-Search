@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.modules.knowledge.schemas import DocumentFilter
+
 
 class SearchAgentArgs(BaseModel):
     query: str = Field(description="要搜索的问题")
@@ -16,10 +18,10 @@ class WeatherAgentArgs(BaseModel):
     query: str = Field(description="要查询的天气问题，例如：北京今天的天气、纽约明天的天气、上海未来三天天气")
 
 
-class KbSearchArgs(BaseModel):
+class KbSearchArgs(DocumentFilter):
     """kb_search 的参数。"""
 
-    query: str = Field(description="检索用的关键词或短句，只写主体，不要带“帮我查一下”这类话")
+    query: str = Field(min_length=1, description="检索关键词或问题，原样保留专有名词、报错码和技术术语")
     top_k: int = Field(5, ge=1, le=20, description="返回片段数，默认 5")
 
 

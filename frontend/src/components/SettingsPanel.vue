@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, nextTick, onMounted, onBeforeUnmount, ref, watch} from 'vue'
+import {computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, ref, watch} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import request from '../api'
 import type {SettingsSection} from '../settings'
@@ -14,6 +14,7 @@ const emit = defineEmits<{close: []; 'open-menu': []}>()
 const deepThink = defineModel<boolean>('deepThink', {required: true})
 const ctrlEnter = defineModel<boolean>('ctrlEnter', {required: true})
 
+const KbPanel = defineAsyncComponent(() => import('./KbPanel.vue'))
 const pages = [
   {id: 'general', label: '常规', group: '偏好设置', keywords: '回答模式 快速回答 深度思考 输入框 发送消息',
     description: '调整回答模式和消息发送方式。',
@@ -30,6 +31,9 @@ const pages = [
   {id: 'account', label: '账户', group: '个人设置', keywords: '账号 个人信息 邮箱 角色 用户名',
     description: '查看当前登录的账号信息。',
     icon: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1'},
+  {id: 'knowledge', label: '知识库', group: '管理员设置', keywords: '管理员 文档 上传 文件 粘贴 文本 检索 调试',
+    description: '管理共享文档。所有登录用户都能在聊天中检索已入库的内容。',
+    icon: 'M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14'},
 ] as const
 const route = useRoute()
 const router = useRouter()
@@ -37,17 +41,23 @@ const query = ref('')
 const showInfo = ref(false)
 const mounted = ref(false)
 const summaryOpen = computed(() => route.name === 'memory-summary')
+const isAdmin = computed(() => props.account.role === 'admin')
+const visiblePages = computed(() => pages.filter(p => p.id !== 'knowledge' || isAdmin.value))
+watch(() => route.params.section === 'knowledge' && !isAdmin.value, denied => {
+  if (denied) void router.replace({name: 'settings', params: {section: props.mobile ? '' : 'general'}})
+}, {immediate: true})
 const selected = computed(() => {
   const section = summaryOpen.value ? 'personalization' : route.params.section
-  return pages.find(p => p.id === section)
+  return visiblePages.value.find(p => p.id === section)
 })
 const active = computed(() => selected.value ?? pages[0])
 const overview = computed(() => props.mobile && !selected.value)
 const groups = computed(() => {
   const headings = props.mobile ? ['个人设置', '偏好设置'] : ['偏好设置', '个人设置']
+  if (isAdmin.value) headings.push('管理员设置')
   const term = query.value.trim().toLowerCase()
   return headings.map(label => {
-    const items = pages.filter(p => p.group === label && (p.label + ' ' + p.keywords).toLowerCase().includes(term))
+    const items = visiblePages.value.filter(p => p.group === label && (p.label + ' ' + p.keywords).toLowerCase().includes(term))
     if (props.mobile && label === '个人设置') items.reverse()
     return {label, items}
   }).filter(group => group.items.length)
@@ -71,9 +81,9 @@ watch(() => props.mobile, () => {
 }, {flush: 'post'})
 
 const modes = [
-  {id: 'system', label: '跟随系统'},
-  {id: 'light', label: '亮色'},
-  {id: 'dark', label: '暗色'},
+  {id: 'system', label: '跟随系统', icon: 'M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 17v4h6v-4'},
+  {id: 'light', label: '亮色', icon: 'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5'},
+  {id: 'dark', label: '暗色', icon: 'M12 2a10 10 0 1 0 10 10A7 7 0 0 1 12 2Z'},
 ] as const
 const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 const shortcuts = computed(() => [
@@ -258,16 +268,16 @@ onBeforeUnmount(() => dialog.value?.close())
           <p>关闭记忆后，已保存的内容仍会保留。</p>
         </section>
 
-        <fieldset v-if="active.id === 'appearance'">
-          <legend>主题</legend>
-          <div class="choices themes">
-            <label v-for="mode in modes" :key="mode.id" class="card">
-              <input type="radio" name="theme" :checked="theme === mode.id" @change="setTheme(mode.id)">
-              <span class="preview" :class="mode.id" aria-hidden="true"><i/><i/><i/></span>
-              <strong>{{ mode.label }}</strong>
+        <div v-if="active.id === 'appearance'" class="row theme-row">
+          <strong>主题</strong>
+          <div class="theme-switch" role="radiogroup" aria-label="主题">
+            <label v-for="mode in modes" :key="mode.id" :title="mode.label">
+              <input type="radio" name="theme" :aria-label="mode.label"
+                     :checked="theme === mode.id" @change="setTheme(mode.id)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="mode.icon"/></svg>
             </label>
           </div>
-        </fieldset>
+        </div>
 
         <div v-if="active.id === 'shortcuts'" class="box">
           <div v-for="shortcut in shortcuts" :key="shortcut.label" class="row">
@@ -276,6 +286,7 @@ onBeforeUnmount(() => dialog.value?.close())
           </div>
         </div>
 
+        <KbPanel v-if="active.id === 'knowledge' && isAdmin"/>
         <div v-if="active.id === 'account'" class="box">
           <div class="row"><strong>名称</strong><span>{{ account.display_name }}</span></div>
           <div class="row"><strong>邮箱</strong><span>{{ account.email }}</span></div>
@@ -290,9 +301,11 @@ onBeforeUnmount(() => dialog.value?.close())
 <style scoped>
 .settings {
   --rail: clamp(210px, 21vw, 270px);
-  --gutter: clamp(44px, 6vw, 90px);
+  --gutter: 20px;
+  --content-width: 760px;
   position: fixed; inset: 0; margin: auto; padding: 0;
-  width: min(1220px, 94vw); height: min(840px, 92dvh);
+  width: min(94vw, calc(var(--rail) + var(--content-width) + 2 * var(--gutter) + 2px));
+  height: min(840px, 92dvh);
   max-width: none; max-height: none; border: 1px solid var(--border);
   border-radius: 26px; background: var(--bg-raised); color: var(--text-1);
   box-shadow: 0 20px 70px var(--shadow-color-3);
@@ -331,12 +344,14 @@ nav button {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 11px;
   border-radius: 10px; color: color-mix(in srgb, var(--text-1) 75%, var(--text-2));
 }
+nav section button + button { margin-top: 4px; }
 nav button svg { color: var(--text-2); }
 nav [aria-current] { color: var(--text-1); background: var(--bg-active); font-weight: 500; }
 nav [aria-current] svg { color: inherit; }
 nav > p { text-align: center; }
 .body { grid-area: body; padding: 38px var(--gutter) 54px; outline: none; }
-.content { max-width: 760px; margin: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; }
+.content { max-width: var(--content-width); margin: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; }
+.settings:not(.mobile) .content > header { padding-right: 40px; }
 h2 { font-size: 19px; font-weight: 600; letter-spacing: -.03em; }
 header p { margin-top: 4px; }
 .content h3, legend { font-size: 14px; font-weight: 550; margin-bottom: 11px; }
@@ -346,10 +361,17 @@ strong + p { margin-top: 3px; }
 .card, .box { border: 1px solid var(--border); border-radius: 16px; }
 .card { padding: 17px 18px; position: relative; }
 .card > svg { display: block; width: 21px; height: 21px; margin-bottom: 11px; }
-.card:hover { border-color: var(--border-strong); }
-.card:has(:checked) {
-  border-color: var(--accent); background: var(--accent-wash); box-shadow: 0 0 0 1px var(--accent-border);
+@media (hover: hover) {
+  .card:not(:has(:checked)):hover {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
 }
+.card:has(:checked) {
+  border-color: var(--text-2);
+  background: var(--bg-active);
+}
+.card:has(:focus-visible) { outline-color: var(--text-2); }
 input[type=radio] { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .row { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding: 15px 17px; }
 .row + .row { border-top: 1px solid var(--border-subtle); }
@@ -383,18 +405,28 @@ input[type=radio] { position: absolute; inset: 0; margin: 0; width: 100%; height
 .manage:hover { background: var(--bg-hover-strong); }
 .keys { display: flex; gap: 6px; }
 kbd { font: inherit; font-size: 13px; padding: 3px 7px; border: 1px solid var(--border); border-bottom-width: 2px; background: var(--bg-sunken); border-radius: 6px; }
-.themes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.preview {
-  display: grid; align-content: center; gap: 8px; height: 90px; border-radius: 9px;
-  margin-bottom: 12px; padding: 0 10% 0 28%; border: 1px solid var(--border);
-  background: linear-gradient(90deg, var(--shadow-color-2) 20%, transparent 20%), var(--preview-bg);
+.theme-row { padding-inline: 0; }
+.theme-switch {
+  --size: 35px;
+  display: grid; grid-template-columns: var(--size) 1fr var(--size); width: 100px;
+  background: var(--theme-switch-track); color: var(--theme-switch-icon); border-radius: 10px;
 }
-.light { --preview-bg: var(--theme-light); }
-.dark { --preview-bg: var(--theme-dark); }
-.system { --preview-bg: linear-gradient(120deg, var(--theme-light) 50%, var(--theme-dark) 50%); }
-.preview i { background: var(--text-group); height: 6px; border-radius: 5px; opacity: .6; }
-.preview i:first-child { width: 50%; background: var(--accent); opacity: 1; }
-.preview i:last-child { width: 75%; }
+.theme-switch label {
+  position: relative; display: flex; justify-content: center; min-width: 0; border-radius: inherit;
+}
+.theme-switch svg {
+  width: var(--size); height: var(--size); padding: calc((var(--size) - 22.5px) / 2);
+  border-radius: inherit; stroke-width: var(--theme-switch-stroke); pointer-events: none;
+}
+@media (hover: hover) {
+  .theme-switch label:hover svg { background: color-mix(in srgb, currentColor 7%, transparent); }
+}
+.theme-switch label:has(:checked) { z-index: 1; }
+.theme-switch label:has(:checked) svg {
+  background: var(--theme-switch-selected);
+  box-shadow: inset 0 0 0 1px var(--theme-switch-outline);
+}
+.theme-switch label:has(:focus-visible) { outline-color: var(--text-2); }
 
 @media (min-width: 769px) and (max-height: 770px) {
   .body { padding-block: 24px; }
@@ -451,12 +483,11 @@ kbd { font: inherit; font-size: 13px; padding: 3px 7px; border: 1px solid var(--
 .mobile .row, .mobile .card { padding: 15px; gap: 12px; }
 .mobile .row + .row { border-top: 2px solid var(--settings-canvas); }
 .mobile .segment label { padding-block: 7px; }
-.mobile .themes { grid-template-columns: 1fr; }
-.mobile .themes .card { display: flex; gap: 16px; align-items: center; }
-.mobile .preview { width: 36%; height: 68px; margin: 0; padding: 0 5% 0 11%; gap: 5px; }
+.mobile .theme-row { background: var(--bg-raised); border-radius: 16px; }
+.mobile .theme-switch { --size: 40px; width: 120px; }
 @media (max-width: 540px) {
   .choices { grid-template-columns: 1fr; gap: 10px; }
-  .choices:not(.themes) .card { display: grid; grid-template-columns: 20px 1fr; gap: 4px 9px; align-items: center; }
+  .choices .card { display: grid; grid-template-columns: 20px 1fr; gap: 4px 9px; align-items: center; }
   .card > svg { margin: 0; width: 19px; height: 19px; }
   .card p { grid-column: 1 / -1; margin-top: 0; }
   .content h3, legend { margin-bottom: 8px; }

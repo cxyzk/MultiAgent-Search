@@ -1,57 +1,52 @@
-"""知识库检索工具：主 agent 的 RAG 入口。"""
+"""主 Agent 的知识库工具。仅针对本次命中的证据给出提示。"""
 import asyncio
 
-from app.core.config import settings
-from app.db.milvus import IndexUnavailable
-from app.modules.knowledge.retrieval.factory import get_retriever
-from app.modules.knowledge.retrieval.query_rewrite import rewrite_query
 from app.core.tool_schema import tool_schema
+from app.db.milvus import IndexUnavailable
+from app.modules.knowledge.retrieval.candidates import error_codes
+from app.modules.knowledge.retrieval.factory import get_retriever
+from app.modules.knowledge.retrieval.retriever import query_terms, tokenize
 from .schemas import KbSearchArgs
 
 
 KB_SEARCH_TOOL_SCHEMA = tool_schema(
     "kb_search",
-    "检索本地知识库（用户上传的文档）。"
-    "问内部资料、已有文档里的内容时优先调用；"
-    "知识库没命中或问题涉及实时信息，再考虑联网搜索。",
+    "检索管理员发布的共享文档。内部资料优先查库，可限定文档。保留用户原始术语和错误码。",
     KbSearchArgs,
 )
 
-async def kb_search(query: str, top_k: int = 5) -> dict:
-    retriever = get_retriever()
 
-    # ① 查询改写（可选）：口语化问题 → 1~3 条检索式
-    queries = [query]
-    if settings.query_rewrite_enabled:
-        queries = await rewrite_query(query)
+def _partial_match(query, hits):
+    # 词面覆盖仅提示主 Agent 检查证据，不用它否定语义召回。
+    evidence = "\n".join(f"{h['title']}\n{h['content']}" for h in hits)
+    codes = error_codes(query)
+    if codes:
+        return not codes.issubset(error_codes(evidence))
+    terms = set(query_terms(query))
+    return len(terms.intersection(tokenize(evidence))) * 2 < len(terms)
 
-    # ② 多路并发检索，按 chunk_id 去重（同一个片段保留最高分）
+
+async def kb_search(query: str, top_k: int = 5, *, document_id: str | None = None,
+                    title: str | None = None) -> dict:
+    args = KbSearchArgs(query=query, top_k=top_k, document_id=document_id, title=title)
+    retriever = get_retriever(document=args, agent=True)
     try:
-        batches = await asyncio.gather(*(retriever.search(q, top_k) for q in queries))
+        hits = await retriever.search(args.query, args.top_k)
     except IndexUnavailable:
-        return {"error": "知识库索引暂时不可用，未能检索本地资料", "results": []}
-    merged: dict[int, dict] = {}
-    for batch in batches:
-        for hit in batch:
-            existing = merged.get(hit["chunk_id"])
-            if existing is None or hit["score"] > existing["score"]:
-                merged[hit["chunk_id"]] = hit
-
-    hits = sorted(merged.values(), key=lambda item: item["score"], reverse=True)[:top_k]
-
+        return {"status": "error", "error": "知识库索引暂时不可用，未能检索本地资料", "results": []}
     if not hits:
-        # ★ 关键：明确告诉模型“没查到”，它才会去调 tavily_search 或如实说不知道
-        #   返回空列表而不给 note，模型很容易自己编
-        return {"results": [], "note": "知识库没有命中相关片段，若本轮允许联网，可按需直接搜索或委派复杂调研"}
+        scope = "指定文档" if args.document_id or args.title else "知识库"
+        return {"status": "empty", "results": [], "note": f"{scope}内未命中相关片段，请核对标题或关键词"}
 
-    return {
-        "results": [
-            {"title": h["title"], "content": h["content"], "score": h["score"]}
-            for h in hits
-        ],
-        # ★ 结构化来源，前端要展示引用的就靠它
+    partial = await asyncio.to_thread(_partial_match, args.query, hits)
+    result = {
+        "status": "partial" if partial else "ok",
+        "results": hits,
         "citations": [
             {"title": h["title"], "chunk_id": h["chunk_id"], "score": h["score"]}
             for h in hits
         ],
     }
+    if partial:
+        result["note"] = "原查询的词面覆盖不足，请核对原文是否支持结论，必要时在相同范围内换关键词补查"
+    return result

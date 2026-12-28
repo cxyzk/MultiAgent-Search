@@ -8,7 +8,7 @@ export interface TaskSubmitResponse {
 
 export interface TaskOptions {
     deep_think?: boolean
-    web_search?: boolean
+    search_preference?: 'prefer_search'
 }
 
 export async function submitTask(query: string, sessionId: string | null,
@@ -66,6 +66,8 @@ export interface TaskItem {
     error: string | null
     created_at: string
     finished_at: string | null
+    deep_think: boolean | null
+    interrupt_reason: string | null
 }
 
 export async function fetchTasks(sessionId: string): Promise<TaskItem[]> {
@@ -75,6 +77,11 @@ export async function fetchTasks(sessionId: string): Promise<TaskItem[]> {
 
 export async function fetchTaskTrace(sessionId: string, taskId: string): Promise<TaskTrace> {
     const {data} = await request.get<TaskTrace>(`/session/${sessionId}/tasks/${taskId}/trace`)
+    return data
+}
+
+export async function retryTask(sessionId: string, lastId: string): Promise<TaskSubmitResponse> {
+    const {data} = await request.post<TaskSubmitResponse>(`/session/${sessionId}/tasks/${lastId}/retry`)
     return data
 }
 

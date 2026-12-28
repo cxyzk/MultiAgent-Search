@@ -23,19 +23,26 @@ class TaskRepository:
     def add_trace(self, task_id: str, seq: int, payload: dict) -> None:
         self.db.add(TaskTraceEvent.from_event(task_id, seq, payload))
 
-    async def create(self, task_id: str, session_id: str, query: str) -> None:
-        self.db.add(Task(id=task_id, session_id=session_id, status="running", query=query))
+    async def create(self, task_id: str, session_id: str, query: str, *,
+                     deep_think: bool = False) -> None:
+        self.db.add(Task(id=task_id, session_id=session_id, status="running", query=query,
+                         deep_think=deep_think))
         await self.db.flush()
 
-    async def finish(self, task_id: str, status: str, error: str | None = None) -> None:
+    async def finish(self, task_id: str, status: str, error: str | None = None,
+                     *, interrupt_reason: str | None = None) -> None:
+        if status == "interrupted" and interrupt_reason is None:
+            interrupt_reason = "cancelled"
         await self.db.execute(
             update(Task).where(Task.id == task_id)
-            .values(status=status, error=error, finished_at=datetime.now(UTC))
+            .values(status=status, error=error, interrupt_reason=interrupt_reason, finished_at=datetime.now(UTC))
         )
 
     async def interrupt_running(self) -> None:
         await self.db.execute(
-            update(Task).where(Task.status == "running").values(status="interrupted", finished_at=func.now())
+            update(Task).where(Task.status == "running").values(
+                status="interrupted", interrupt_reason="restart", finished_at=func.now(),
+            )
         )
 
     async def status(self, session_id: str, task_id: str, owner_id: int) -> str | None:
@@ -46,7 +53,8 @@ class TaskRepository:
 
     async def list_recent(self, session_id: str, owner_id: int, limit: int):
         stmt = (
-            select(Task.id, Task.status, Task.query, Task.error, Task.created_at, Task.finished_at)
+            select(Task.id, Task.status, Task.query, Task.error, Task.created_at, Task.finished_at,
+                   Task.deep_think, Task.interrupt_reason)
             .join(Session, Session.id == Task.session_id)
             .where(Session.owner_id == owner_id, Task.session_id == session_id)
             .order_by(Task.created_at.desc())

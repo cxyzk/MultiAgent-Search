@@ -56,10 +56,6 @@ class Settings(BaseSettings):
     skill_enabled: bool = True
     skill_dir: str = ""          # 空 = app/modules/skill/builtin（内置技能）
 
-    @property
-    def enable_web_search(self) -> bool:
-        return bool(self.tavily_api_key)
-
 
 @lru_cache
 def get_settings():

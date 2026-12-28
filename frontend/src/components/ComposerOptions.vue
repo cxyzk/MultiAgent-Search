@@ -5,7 +5,7 @@ import ThinkingIcon from './ThinkingIcon.vue'
 import SearchIcon from './SearchIcon.vue'
 
 const deepThink = defineModel<boolean>('deepThink', {required: true})
-const webSearch = defineModel<boolean>('webSearch', {required: true})
+const preferWebSearch = defineModel<boolean>('preferWebSearch', {required: true})
 const root = ref<HTMLElement>()
 const toolsButton = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
@@ -14,10 +14,10 @@ const availableHeight = ref(0)
 let trigger: HTMLButtonElement | null = null
 
 const options = computed(() => open.value === 'tools'
-  ? [{id: 'search', title: '网络搜索', detail: '本次按需联网搜索', checked: webSearch.value}]
+  ? [{id: 'search', title: '网络搜索', detail: '从网上获取答案', checked: preferWebSearch.value}]
   : [
-    {id: 'deep', title: '推理', detail: '响应时间较长', checked: deepThink.value},
-    {id: 'fast', title: '快速', detail: '立即答复', checked: !deepThink.value},
+    {id: 'deep', title: '推理', detail: '先分析问题再回答', checked: deepThink.value},
+    {id: 'fast', title: '快速', detail: '立即回答', checked: !deepThink.value},
   ])
 
 function measure() {
@@ -71,14 +71,14 @@ async function toggle(menu: 'tools' | 'mode', event: MouseEvent) {
 }
 
 function choose(id: string) {
-  if (id === 'search') webSearch.value = !webSearch.value
+  if (id === 'search') preferWebSearch.value = !preferWebSearch.value
   else deepThink.value = id === 'deep'
   hapticTap()
   close(true)
 }
 
-function removeSearch() {
-  webSearch.value = false
+function clearSearchPreference() {
+  preferWebSearch.value = false
   close()
   if (!editingMessage()) toolsButton.value?.focus({preventScroll: true})
   hapticTap()
@@ -95,12 +95,12 @@ function removeSearch() {
         <path d="M3 7h2m7 0h9M3 17h9m7 0h2"/>
         <circle cx="8.5" cy="7" r="3.5"/><circle cx="15.5" cy="17" r="3.5"/>
       </svg>
-      <span v-if="!webSearch">工具</span>
+      <span v-if="!preferWebSearch">工具</span>
     </button>
-    <div v-if="webSearch" class="search-chip">
+    <div v-if="preferWebSearch" class="search-chip">
       <SearchIcon aria-hidden="true"/>
       网络搜索
-      <button type="button" aria-label="关闭网络搜索" title="关闭网络搜索" @click="removeSearch">
+      <button type="button" aria-label="恢复按需联网" title="恢复按需联网" @click="clearSearchPreference">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg>
       </button>
     </div>
@@ -120,7 +120,7 @@ function removeSearch() {
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/>
         </svg>
-        推理会先分析问题再回答，适合需要多步思考的任务。
+        推理适合复杂问题，耗时较长。
       </div>
       <button v-for="item in options" :key="item.id" type="button" class="choice"
               :role="item.id === 'search' ? 'switch' : undefined"
@@ -131,7 +131,7 @@ function removeSearch() {
         <ThinkingIcon v-else-if="item.id === 'deep'" aria-hidden="true"/>
         <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 4 14h7l-.5 8L20 10h-7Z"/></svg>
         <span><strong>{{ item.title }}</strong>{{ item.detail }}</span>
-        <svg v-if="item.checked" class="check" viewBox="0 0 24 24" aria-hidden="true">
+        <svg v-if="item.checked && item.id !== 'search'" class="check" viewBox="0 0 24 24" aria-hidden="true">
           <path d="m6 12 4 4 8-8"/>
         </svg>
       </button>
@@ -175,15 +175,16 @@ button {
   stroke-linejoin: round;
 }
 .trigger, .search-chip {
+  font-size: 14px;
   white-space: nowrap;
   padding: 0 13px;
-  height: 38px;
+  height: 34px;
   gap: 8px;
   font-weight: 600;
   border-radius: 99px;
 }
-.trigger[aria-expanded=true], .choice[aria-pressed=true], .choice[aria-checked=true] {
-  background: var(--bg-hover-strong);
+.trigger[aria-expanded=true], .choice[aria-pressed=true], .choice[aria-checked=true], .search-chip {
+  background: var(--composer-menu-hover);
 }
 .mode-button { margin-left: auto; }
 .trigger {
@@ -195,9 +196,7 @@ button {
   align-items: center;
   padding-right: 4px;
   gap: 6px;
-  font-size: 15px;
   color: var(--text-1);
-  background: var(--bg-hover-strong);
 }
 .search-chip button {
   border-radius: 50%;
@@ -238,30 +237,38 @@ button {
   background: var(--bg-raised);
   box-shadow: 0 4px 12px var(--shadow-color-2), 0 16px 40px var(--shadow-color-2);
   border: 1px solid var(--border-subtle);
-  border-radius: 25px;
-  padding: 8px;
+  width: 236px;
+  border-radius: 24px;
+  padding: 7px;
 }
-.tools { left: 0; width: 295px; border-radius: 29px; padding: 9px; }
-.tools .choice { font-size: 16px; border-radius: 20px; padding: 9px 15px; }
-.mode { right: clamp(-46px, 100% - 316px, 0px); width: 316px; }
+.tools { left: 0; }
+.mode { right: clamp(-46px, 100% - 236px, 0px); }
 .hint, .choice {
-  padding: 8px 13px;
-  border-radius: 17px;
   width: 100%;
   box-sizing: border-box;
+  border-radius: 16px;
+  padding: 6px 12px;
 }
+.choice {
+  min-height: 52px;
+  font-size: 14px;
+  line-height: 20px;
+  gap: 11px;
+}
+.choice > svg:first-child { width: 17px; height: 17px; stroke-width: 1.5; }
 .hint {
+  gap: 8px;
   color: var(--text-2);
   background: var(--bg-sunken);
   border: 1px solid var(--border-subtle);
-  font-size: 14px;
+  font-size: 12px;
 }
 .mode .choice { margin-top: 5px; }
 strong { display: block; }
 .options .check {
   margin-left: auto;
-  width: 25px;
-  height: 25px;
+  width: 18px;
+  height: 18px;
   background: var(--accent-hover);
   color: var(--on-accent);
   border-radius: 50%;
@@ -293,12 +300,11 @@ strong { display: block; }
     font-size: 13px;
     line-height: 19px;
   }
-  .panel .choice strong { font-size: 14px; }
   .panel .choice > svg:first-child, .mode .hint svg { width: 16px; height: 16px; }
-  .panel .choice > .check { width: 20px; height: 20px; }
 }
 @media (hover: hover) {
-  button:hover { background: var(--bg-hover); }
+  .trigger:hover, .choice:hover { background: var(--composer-menu-hover); }
+  .search-chip button:hover { background: var(--bg-hover); }
 }
 button:focus-visible { outline: 2px solid var(--accent); }
 </style>

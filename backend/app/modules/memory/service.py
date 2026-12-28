@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.context import current_user
 from app.core.prompt import load
 from app.modules.agent import graph
+from app.modules.agent.tool_markup import clean_tool_text
 from app.modules.agent.trace import trace_step
 from .repositories.history import HistoryRepository
 from .context_builder import HistoryWindow, MESSAGE_OVERHEAD, estimate_tokens
@@ -48,8 +49,15 @@ async def _turns(db: AsyncSession, session_id: str, *, newest_first: bool, after
                 continue
             if pending is not None and pending.task_id == row.task_id:
                 question, answer = (row, pending) if newest_first else (pending, row)
-                yield answer.id, [{"role": "user", "content": question.content},
-                                  {"role": "assistant", "content": answer.content}]
+                # 旧回答中的工具标记不能作为后续模型的对话示例。
+                content = clean_tool_text(answer.content)
+                if content.strip():
+                    if answer.web_result is True:
+                        content = "【该轮已联网取得资料，未必能证实结论】\n" + content
+                    elif answer.web_result is False:
+                        content = "【该轮尝试联网，未记录到成功结果】\n" + content
+                    yield answer.id, [{"role": "user", "content": question.content},
+                                      {"role": "assistant", "content": content}]
             pending = None
 
 

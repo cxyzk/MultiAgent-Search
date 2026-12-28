@@ -1,10 +1,8 @@
 import asyncio
 import json
 import logging
-import time
 from dataclasses import dataclass
-from types import SimpleNamespace
-from typing import Any, Awaitable, Callable, Literal, TypedDict
+from typing import Awaitable, Callable, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
@@ -14,6 +12,8 @@ from app.core.config import settings
 from app.core.llm import get_llm_client
 from app.core.usage import run_recorded
 from app.modules.memory.context_builder import HistoryLoader
+from .final_answer import context_full, fallback_answer, final_request
+from .tool_markup import TextStream, ToolMarkupError, clean_tool_text, parse_tool_text
 from .trace import trace_step
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 MAX_ROUNDS = 8
 
 
-#运行注解
+# 运行时回调不会写入检查点。
 ProgressCallback = Callable[[dict], Awaitable[None]]
 TokenCallback = Callable[[str], Awaitable[None]]   # 每收到一小段文本调一次
 MessageCallback = Callable[[dict], Awaitable[None]]
@@ -29,7 +29,7 @@ MessageCallback = Callable[[dict], Awaitable[None]]
 
 async def execute_tool(tool_call, ctx: "AgentContext") -> str:
     """执行工具并返回可被模型读取的结果。"""
-    func_name = tool_call.function.name
+    func_name = tool_call["function"]["name"]
     func = ctx.tool_map.get(func_name)
     async with trace_step(ctx.agent_name, func_name if func else "unknown_tool") as step:
         try:
@@ -39,7 +39,7 @@ async def execute_tool(tool_call, ctx: "AgentContext") -> str:
             if func is None:
                 step.status = "error"
                 return json.dumps({"error": f"未知工具：{func_name}"}, ensure_ascii=False)
-            args = json.loads(tool_call.function.arguments)
+            args = json.loads(tool_call["function"]["arguments"])
             if func_name in ctx.delegating_tools:
                 async def child_progress(payload: dict) -> None:
                     await ctx.on_progress({key: value for key, value in payload.items() if key != "args"})
@@ -116,8 +116,10 @@ async def _request_model(state, messages, tools, on_token, agent_name: str = "ag
         msg = resp.choices[0].message
         if on_reasoning and getattr(msg, "reasoning_content", None):
             await on_reasoning(msg.reasoning_content)
-        return msg.content, msg.tool_calls, msg.model_dump(exclude_unset=True)
+        assistant_msg = msg.model_dump(mode="json", exclude_unset=True)
+        return msg.content, assistant_msg.get("tool_calls") or [], assistant_msg
     content_parts: list[str] = []
+    reasoning_parts: list[str] = []
     #工具拼装
     tc_buf: dict[int, dict] = {}  # index -> {"id", "name", "arguments"}
 
@@ -140,8 +142,11 @@ async def _request_model(state, messages, tools, on_token, agent_name: str = "ag
                 continue  # 某些服务商最后一个 chunk 的 choices 是空的
             delta = chunk.choices[0].delta
             # 思考过程单独转发（DeepSeek 的 reasoning_content 字段，和正文分开发）
-            if on_reasoning and getattr(delta, "reasoning_content", None):
-                await on_reasoning(delta.reasoning_content)
+            if reasoning := getattr(delta, "reasoning_content", None):
+                if tools:
+                    reasoning_parts.append(reasoning)
+                if on_reasoning:
+                    await on_reasoning(reasoning)
             if delta.content:
                 content_parts.append(delta.content)
                 await on_token(delta.content)  # ← 直播：收到就转发
@@ -156,25 +161,21 @@ async def _request_model(state, messages, tools, on_token, agent_name: str = "ag
 
     content = "".join(content_parts)
 
-    tool_calls = [
-        SimpleNamespace(id=s["id"],
-                        function=SimpleNamespace(name=s["name"], arguments=s["arguments"]))
-        for s in tc_buf.values()
-    ]
-    # 放回 messages 的必须是纯 dict：SimpleNamespace 下次请求序列化会出问题
     assistant_msg: dict = {"role": "assistant", "content": content}
-    if tool_calls:
+    if tc_buf:
+        # DeepSeek 多步工具调用需要回传本轮思考，和非流式响应保持一致。
+        if reasoning_parts:
+            assistant_msg["reasoning_content"] = "".join(reasoning_parts)
         assistant_msg["tool_calls"] = [
             {"id": s["id"], "type": "function",
              "function": {"name": s["name"], "arguments": s["arguments"]}}
             for s in tc_buf.values()
         ]
-    return content, tool_calls, assistant_msg
+    return content, assistant_msg.get("tool_calls", []), assistant_msg
 
 
 class AgentState(TypedDict):
     messages: list[dict]
-    tool_calls: list[Any]
     rounds: int
     answer: str | None
 
@@ -198,62 +199,103 @@ class AgentContext:
             await self.on_progress({**payload, "agent": self.agent_name})
 
     async def model(self, messages: list[dict], *, finalize: bool = False):
-        async with self.budget.model_call(reserve_final=not self.is_root) as timeout:
-            tools = None
-            reserve = 0 if self.is_root else 1
-            if not finalize and self.budget.model_calls_left > reserve and self.budget.tool_calls_left:
-                tools = self.tools
-            return await _call_model(
-                messages, tools, self.on_token, agent_name=self.agent_name,
-                deep_think=self.deep_think, on_reasoning=self.on_reasoning, timeout=timeout,
-            )
+        has_results = messages[-1]["role"] == "tool"
+        if has_results and not finalize:
+            finalize = context_full(messages, self.tools)
+        reserve = int(not self.is_root)
+        final_messages = None
+        links = []
+        for attempt in range(2):
+            tokens = TextStream(self.on_token) if self.on_token else None
+            reasoning = TextStream(self.on_reasoning) if self.on_reasoning else None
+            async with self.budget.model_call(reserve_final=not self.is_root) as timeout:
+                tools = None
+                if not finalize and self.budget.model_calls_left > reserve and self.budget.tool_calls_left:
+                    tools = self.tools
+                if has_results and not tools and final_messages is None:
+                    final_messages, links = final_request(messages)
+                content, calls, msg = await _call_model(
+                    final_messages or messages, tools, tokens, agent_name=self.agent_name,
+                    deep_think=self.deep_think, on_reasoning=reasoning, timeout=timeout,
+                )
+            if reasoning:
+                await reasoning.finish()
+            if tokens:
+                await tokens.finish()
+            if msg.get("reasoning_content"):
+                msg["reasoning_content"] = clean_tool_text(msg["reasoning_content"])
+            cleaned, missing_answer = parse_tool_text(content or "")
+            if (calls and tools) or (not calls and cleaned.strip() and not missing_answer):
+                if content is not None:
+                    msg["content"] = cleaned
+                return msg.get("content"), calls, msg
+
+            reason = "unexpected_call" if calls else "tool_markup" if missing_answer else "empty"
+            logger.warning("无效回答 agent=%s attempt=%s final=%s reason=%s",
+                           self.agent_name, attempt + 1, bool(final_messages), reason)
+            if attempt or self.budget.model_calls_left <= reserve:
+                if has_results:
+                    answer = fallback_answer(links)
+                    if self.on_token:
+                        await self.on_token(answer)
+                    return answer, [], {"role": "assistant", "content": answer}
+                raise ToolMarkupError("模型未能生成有效回答，请重试")
+            if has_results:
+                finalize = True
+                if final_messages:
+                    system, question = final_messages
+                    hint = "\n直接用几句话说明能确认的事实和仍缺少的证据。"
+                    final_messages = [{**system, "content": system["content"] + hint}, question]
+            else:
+                instruction = "\n若需工具，只能通过提供的原生工具接口调用，否则直接回答。正文禁止输出调用标记或参数。"
+                messages = [{**messages[0], "content": messages[0]["content"] + instruction}, *messages[1:]]
 
 
 async def call_model(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     ctx = runtime.context
-    content, tool_calls, assistant_msg = await ctx.model(state["messages"])
+    content, _, assistant_msg = await ctx.model(state["messages"])
     if ctx.on_message:
         await ctx.on_message(assistant_msg)
     return {
         "messages": [*state["messages"], assistant_msg],
-        "tool_calls": tool_calls or [],
         "rounds": state["rounds"] + 1,
         "answer": content,
     }
 
 
 def after_model(state: AgentState) -> Literal["tools", "__end__"]:
-    return "tools" if state["tool_calls"] else END
+    return "tools" if state["messages"][-1].get("tool_calls") else END
 
 
 async def call_tools(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     ctx = runtime.context
-    tool_calls = state["tool_calls"]
+    tool_calls = state["messages"][-1]["tool_calls"]
     await ctx.report({
         "type": "progress",
         "round": state["rounds"],
-        "tools": [call.function.name for call in tool_calls],
-        "args": [call.function.arguments for call in tool_calls],
+        "tools": [call["function"]["name"] for call in tool_calls],
+        "args": [call["function"]["arguments"] for call in tool_calls],
     })
     async with asyncio.TaskGroup() as group:
         results = [group.create_task(execute_tool(call, ctx)) for call in tool_calls]
     messages = list(state["messages"])
     for tool_call, task in zip(tool_calls, results):
         result = task.result()
-        tool_msg = {"role": "tool", "tool_call_id": tool_call.id, "content": result}
+        tool_msg = {"role": "tool", "tool_call_id": tool_call["id"], "content": result}
         messages.append(tool_msg)
         if ctx.on_message:
             await ctx.on_message(tool_msg)
-        await ctx.report({"type": "tool_result", "tool": tool_call.function.name})
+        name = tool_call["function"]["name"]
+        await ctx.report({"type": "tool_result", "tool": name})
 
         parsed = json.loads(result)
         if isinstance(parsed, dict) and parsed.get("citations"):
             await ctx.report({
                 "type": "citations",
-                "tool": tool_call.function.name,
+                "tool": name,
                 "items": parsed["citations"],
             })
-    return {"messages": messages, "tool_calls": []}
+    return {"messages": messages}
 
 
 def after_tools(state: AgentState) -> Literal["model", "finalize"]:
@@ -278,7 +320,7 @@ def build_graph():
     graph.add_conditional_edges("model", after_model)
     graph.add_conditional_edges("tools", after_tools)
     graph.add_edge("finalize", END)
-    return graph.compile()
+    return graph.compile(checkpointer=False)
 
 
 agent_graph = build_graph()
@@ -313,11 +355,9 @@ async def run_agent_graph(
                     *(previous or []),
                     {"role": "user", "content": query},
                 ],
-                "tool_calls": [],
                 "rounds": 0,
                 "answer": None,
             },
-            # 一轮最多执行两个节点，留出收尾节点和终止判断的步数。
             config={"recursion_limit": 2 * MAX_ROUNDS + 3},
             context=AgentContext(
                 tools=tools, tool_map=tool_map, agent_name=agent_name, deep_think=deep_think,

@@ -13,16 +13,16 @@
           v-html="renderedHtml"
           @click="onContentClick"
       ></div>
-      <div v-else-if="msg.kind === 'error'" class="answer-error" role="alert">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-             stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="9.25"/>
-          <path d="M12 7.5v5.25M12 16.5v.1"/>
-        </svg>
-        <div>
-          <strong>{{ failure.title }}</strong>
-          <div v-if="failure.detail">{{ failure.detail }}</div>
+      <div v-else-if="msg.kind === 'error'" class="answer-error">
+        <div class="failure-message" role="alert">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.25"/>
+            <path d="M12 7.5v5.25M12 16.5v.1"/>
+          </svg>
+          {{ failure }}
         </div>
+        <slot name="retry"/>
       </div>
       <div v-else-if="msg.kind === 'user'" class="bubble bubble-user">{{ msg.text }}</div>
       <div v-if="msg.stopped" class="usage-line">已停止</div>
@@ -74,13 +74,14 @@ const open = ref(false)
 
 const failure = computed(() => {
   const text = props.msg.text.trim()
-  if (text === '任务执行失败，请重试') {
-    return {title: '未能生成回答', detail: '请稍后再试。'}
-  }
+  if (!props.msg.taskId) return '消息未发送，请检查连接后再试。'
+  if (props.msg.taskStatus === 'interrupted') return '回答生成中断了。'
   if (text === '任务执行超时' || text === '模型响应超时：长时间未收到数据') {
-    return {title: '响应超时', detail: '等待时间过长，请重新发送消息。'}
+    return '等待回答超时了。'
   }
-  return {title: props.msg.taskId ? '回答未完成' : '发送失败', detail: text}
+  if (text === '模型调用预算已用完') return '已达到本次调用上限，回答未完成。'
+  // 历史任务的 error 可能包含服务商返回的原始异常。
+  return '暂时无法生成回答，请稍后再试。'
 })
 
 /** 1234 → "1.2k"；不足千直接显示 */
@@ -376,31 +377,25 @@ const renderedHtml = computed(() => renderMarkdown(answerText.value))
 
 .answer-error {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
   margin-block: 6px;
-  padding: 12px 16px;
-  border-radius: 14px;
-  background: var(--bg-inset);
   color: var(--text-2);
   max-width: 100%;
-  overflow-wrap: anywhere;
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 22px;
 }
 
-.answer-error svg {
+.failure-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.failure-message svg {
   flex: none;
-  margin-top: 2px;
-  color: var(--danger-text);
-}
-
-.answer-error strong {
-  display: block;
-  color: var(--text-1);
-  font-size: 15px;
-  font-weight: 600;
-  margin-bottom: 3px;
+  margin-top: 2.5px;
 }
 
 .markdown-body {

@@ -13,16 +13,18 @@ from app.core.config import settings
 from app.core.context import current_task, current_user, memory_refs
 from app.core.usage import summarize_task_usage
 from app.modules.agent.main import run_main_agent
+from app.modules.agent.tool_markup import ToolMarkupError
 from app.modules.agent.trace import trace_sink
 from app.modules.knowledge.service import KBService
 from app.modules.memory.context_builder import HistoryLoader
 from app.modules.memory.evidence import reference_urls
 from app.modules.memory.service import load_history
 from app.modules.memory.personal import with_personal_memory
-from .sse import sse_service
+from .sse import StreamCheckpoint, sse_service
 from .repositories.message import MessageRepository
 from .repositories.session import SessionRepository
 from .repositories.task import TaskRepository
+from .schemas import TaskRequest
 from .session_service import SessionNotFound, SessionService, USER_STOPPED
 from .task_service import TaskService
 
@@ -32,9 +34,14 @@ __all__ = ["SessionService", "TaskService", "TaskRunner", "TaskControl", "Sessio
 logger = logging.getLogger(__name__)
 
 
+class RetryConflict(Exception):
+    pass
+
+
 @dataclass
 class TaskControl:
     task_id: str
+    last_id: str | None = None
     job: asyncio.Task[None] | None = None
     generation: asyncio.Task[str] | None = None
     stop_requested: bool = False
@@ -72,18 +79,44 @@ class TaskRunner:
                 # 延迟加载，避免在持有会话行锁时调用摘要模型。
                 history = partial(load_history, self._session_factory, req.session_id)
                 await sessions.touch(req.session_id)
-            await TaskRepository(db).create(task_id, req.session_id, req.query)
+            await TaskRepository(db).create(
+                task_id, req.session_id, req.query,
+                deep_think=getattr(req, "deep_think", False),
+            )
             MessageRepository(db).add(req.session_id, "user", req.query, task_id)
         return history
+
+    async def prepare_retry(self, session_id: str, last_id: str, task_id: str) -> tuple[TaskRequest, HistoryLoader]:
+        """锁定会话后核对最后一次执行，原提问只改关联，不追加消息。"""
+        async with self._session_factory.begin() as db:
+            owner_id = current_user.get().id
+            sessions = SessionRepository(db, owner_id)
+            if not await sessions.exists(session_id, lock=True):
+                raise SessionNotFound(session_id)
+            tasks = TaskRepository(db)
+            recent = await tasks.list_recent(session_id, owner_id, 1)
+            if not recent or recent[0]["id"] != last_id:
+                raise RetryConflict(last_id)
+            last = recent[0]
+            if (last["status"] not in ("error", "interrupted")
+                    or last["interrupt_reason"] == "user_stop" or last["error"] == USER_STOPPED):
+                raise RetryConflict(last_id)
+            req = TaskRequest(session_id=session_id, query=last["query"], deep_think=bool(last["deep_think"]))
+            await tasks.create(task_id, session_id, req.query, deep_think=req.deep_think)
+            if not await MessageRepository(db).reassign_question(session_id, last_id, task_id):
+                raise RetryConflict(last_id)
+            await sessions.touch(session_id)
+        return req, partial(load_history, self._session_factory, session_id)
 
     async def job(self, req, task_id, on_progress, on_token, on_message, on_reasoning=None,
                   *, history: HistoryLoader | list[dict] | None, control: TaskControl | None = None) -> None:
         # 把 session/task 放进请求上下文：深层 LLM 调用据此记录归属（并行任务互不串）
         ctx_token = current_task.set({"session_id": req.session_id, "task_id": task_id})
         # 思考过程：透传给前端的同时留一份，任务结束时挂到最终回答上
-        reasoning_parts: list[str] = []
+        checkpoint = StreamCheckpoint(task_id)
+        reasoning_parts = checkpoint.reasoning
         reasoning_offset = 0
-        answer_parts: list[str] = []
+        answer_parts = checkpoint.answer
         started_at = time.perf_counter()
         first_token_at: float | None = None
         trace_lock = asyncio.Lock()
@@ -128,26 +161,27 @@ class TaskRunner:
             async with asyncio.timeout(settings.agent_task_timeout):
                 async with self._session_factory() as db:
                     kb_titles = await KBService(db).list_titles()
-                # 智能搜索：false = 禁止联网（工具会被移除）；true = 允许，是否调用由模型自行决定
-                query = req.query
-                web_search = getattr(req, "web_search", False)
-                return await run_main_agent(query,
-                                              on_progress=on_progress,
-                                              history=history if isinstance(history, list) else [],
-                                              history_loader=with_personal_memory(self._session_factory, history),
-                                              on_token=forward_token,
-                                              on_message=on_message,
-                                              deep_think=getattr(req, "deep_think", False),
-                                              on_reasoning=forward_reasoning,
-                                              allow_search=web_search,
-                                              kb_titles=kb_titles)
+                return await run_main_agent(
+                    req.query,
+                    on_progress=on_progress,
+                    history=history if isinstance(history, list) else [],
+                    history_loader=with_personal_memory(self._session_factory, history),
+                    on_token=forward_token,
+                    on_message=on_message,
+                    deep_think=getattr(req, "deep_think", False),
+                    on_reasoning=forward_reasoning,
+                    search_preference=getattr(req, "search_preference", None),
+                    kb_titles=kb_titles,
+                )
 
         refs = []
         refs_token = memory_refs.set(refs)
         trace_token = trace_sink.set(write_trace)
+        sse_service.checkpoints[req.session_id] = checkpoint
         try:
             await sse_service.push(req.session_id, {
                 "type": "started", "task_id": task_id, "query": req.query,
+                **({"last_id": control.last_id} if control and control.last_id else {}),
             })
             if control is None:
                 result = await generate()
@@ -184,7 +218,7 @@ class TaskRunner:
             raise
         except TimeoutError:
             await self._report_failure(req.session_id, task_id, "error", "任务执行超时")
-        except (ModelCallTimeout, ModelBudgetExceeded) as exc:
+        except (ModelCallTimeout, ModelBudgetExceeded, ToolMarkupError) as exc:
             await self._report_failure(req.session_id, task_id, "error", str(exc))
         except Exception as exc:
             logger.exception("任务 %s 执行失败", task_id)
@@ -192,6 +226,8 @@ class TaskRunner:
                 req.session_id, task_id, "error", "任务执行失败，请重试", detail=str(exc),
             )
         finally:
+            if sse_service.checkpoints.get(req.session_id) is checkpoint:
+                del sse_service.checkpoints[req.session_id]
             memory_refs.reset(refs_token)
             trace_sink.reset(trace_token)
             current_task.reset(ctx_token)   # ★ 复位，避免上下文泄漏到后续任务
@@ -216,7 +252,7 @@ class TaskRunner:
             elif content.strip():
                 messages.add(session_id, "assistant", content, task_id, reasoning=reasoning or None)
                 await SessionRepository(db, current_user.get().id).touch(session_id)
-            await TaskRepository(db).finish(task_id, "interrupted", USER_STOPPED)
+            await TaskRepository(db).finish(task_id, "interrupted", USER_STOPPED, interrupt_reason="user_stop")
         await sse_service.push(session_id, {
             "type": "stopped", "task_id": task_id, "content": content if content.strip() else "",
         })

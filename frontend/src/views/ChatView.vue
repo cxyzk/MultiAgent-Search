@@ -19,10 +19,6 @@
           <span>MultiAgent-Search</span>
         </div>
 
-        <button v-if="account.role === 'admin'" class="new-btn kb-btn" type="button" @click="kbOpen = true">
-          <span class="kb-btn-icon">📚</span>
-          知识库
-        </button>
         <div
             ref="sessionListEl"
             class="session-scroll"
@@ -155,10 +151,21 @@
       <div class="chat-app" :class="{'chat-app-empty': emptyChat}">
         <main ref="listEl" class="message-list">
           <div ref="innerEl" class="message-inner">
-            <div v-if="notice" class="notice">{{ notice }}</div>
             <ChatBubble v-for="m in visibleMessages" :key="m.id" :msg="m" :mobile="isMobile"
                         :trace="m.taskId && m.kind !== 'user' ? taskTraces.get(m.taskId) : undefined"
-                        @preview="onPreview" @load-trace="loadTrace" @resize-thinking="preserveReadingPosition"/>
+                        @preview="onPreview" @load-trace="loadTrace" @resize-thinking="preserveReadingPosition">
+              <template #retry>
+                <button v-if="retryId && m.taskId === retryId && !running" type="button" class="retry-answer"
+                        :disabled="!connected || retrying" @click="retryLast">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+                       stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 5v6h6M3 11a9 9 0 1 1 2.4 7.2"/>
+                  </svg>
+                  {{ retrying ? '提交中…' : connected ? '重新生成' : '等待连接' }}
+                </button>
+              </template>
+            </ChatBubble>
+            <div v-if="notice" class="notice" role="status">{{ notice }}</div>
             <h1 v-if="emptyChat" class="empty-hint">
               {{ emptyHint }}
             </h1>
@@ -184,7 +191,7 @@
           ></textarea>
 
           <div class="input-toolbar">
-            <ComposerOptions v-model:deep-think="deepThink" v-model:web-search="webSearch"/>
+            <ComposerOptions v-model:deep-think="deepThink" v-model:prefer-web-search="preferWebSearch"/>
 
             <button v-if="running"
                 class="send-btn"
@@ -202,19 +209,9 @@
                 aria-label="发送"
                 :disabled="!input.trim() || (!!sessionId && !connected)"
             >
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                >
-                <line x1="12" y1="19" x2="12" y2="5"></line>
-                <polyline points="5 12 12 5 19 12"></polyline>
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"
+                   stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 20.75V3.25M5.6 9.65 12 3.25l6.4 6.4"/>
               </svg>
             </button>
           </div>
@@ -232,10 +229,9 @@
     />
     <ConfirmDialog
         :open="deleteDialog.open"
-        title="删除会话"
-        :message="`「${deleteDialog.session?.title || '新会话'}」的聊天记录会一并清空，且不可恢复。`"
+        title="要删除对话吗？"
+        :message="`「${deleteDialog.session?.title || '新会话'}」中的所有提问和回答都将从历史记录中删除。\n此操作无法撤销。`"
         confirm-text="删除"
-        danger
         @confirm="onDeleteConfirm"
         @cancel="deleteDialog.open = false"
     />
@@ -243,7 +239,6 @@
                    @open-menu="drawerOpen = true"
                    v-model:deep-think="deepThink" v-model:ctrl-enter="ctrlEnter"
                    @close="closeSettings"/>
-    <KbPanel v-if="account.role === 'admin'" :open="kbOpen" @close="kbOpen = false"/>
     <HtmlPreview :open="preview.open" :code="preview.code" @close="preview.open = false"/>
 
   </div>
@@ -253,10 +248,10 @@
 
 <script setup lang="ts">
 import type {Account} from '../api/auth'
-defineProps<{account: Account}>()
+const props = defineProps<{account: Account}>()
 const emit = defineEmits<{logout: []}>()
 import {ref, computed, watch, nextTick, onMounted, onUnmounted} from 'vue'
-import {fetchMessages, fetchSessions, fetchTasks, submitTask, deleteSession, renameSession, stopTask} from '../api/session'
+import {fetchMessages, fetchSessions, fetchTasks, submitTask, deleteSession, renameSession, retryTask, stopTask} from '../api/session'
 import type {SessionItem} from '../api/session'
 import Toast from '../components/Toast.vue'
 import {toast} from '../composables/useToast'
@@ -272,18 +267,16 @@ import MobileMenuIcon from '../components/MobileMenuIcon.vue'
 import {useRoute, useRouter} from 'vue-router'
 import SettingsPanel from '../components/SettingsPanel.vue'
 import {settingsMobileQuery} from '../settings'
-import KbPanel from '../components/KbPanel.vue'
 import ComposerOptions from '../components/ComposerOptions.vue'
 
 const messages = ref<ChatMessage[]>([])
 const input = ref('')
 const running = ref(false)
 const reasoningText = ref('')
-// 回答模式长期保存，网络搜索只授权给当前草稿。
 const deepThink = ref(localStorage.getItem('tool_deep_think') === '1')
-const webSearch = ref(false)
-localStorage.removeItem('tool_web_search')
 watch(deepThink, (v) => localStorage.setItem('tool_deep_think', v ? '1' : '0'))
+
+const preferWebSearch = ref(false)
 
 const ctrlEnter = ref(localStorage.getItem('send_ctrl_enter') === '1')
 watch(ctrlEnter, v => localStorage.setItem('send_ctrl_enter', v ? '1' : '0'))
@@ -338,6 +331,8 @@ const visibleMessages = computed<ChatMessage[]>(() => running.value ? [
 ] : messages.value)
 // ★ 新增：中断提示（用 ref 而不是 push 消息——重连时幂等，不会累积）
 const notice = ref('')
+const retryId = ref('')
+const retrying = ref(false)
 // 已有会话的历史还在加载：此时不能当成空白新会话（否则刷新会闪一下欢迎页）
 const historyLoading = ref(false)
 const emptyChat = computed(() => !historyLoading.value && visibleMessages.value.length === 0 && !notice.value)
@@ -348,7 +343,6 @@ function pickEmptyHint(): void {
   const others = EMPTY_HINTS.filter(hint => hint !== emptyHint.value)
   emptyHint.value = others[Math.floor(Math.random() * others.length)]
 }
-// ★ 知识库面板开关
 const route = useRoute()
 const router = useRouter()
 
@@ -362,7 +356,6 @@ function closeSettings() {
   if (window.history.state?.fromChat) router.go(window.history.state.fromList ? -2 : -1)
   else void router.replace('/')
 }
-const kbOpen = ref(false)
 const accountMenu = ref(false)
 // ★ HTML 预览抽屉：哪段代码在跑。code 为空 = 从没打开过
 const preview = ref<{ open: boolean; code: string }>({open: false, code: ''})
@@ -708,6 +701,18 @@ let historyVersion = 0
 let restoreRequest = 0   // 只让最新一次 restoreHistory 负责收尾加载态
 function handleEvent(msg: ServerEvent): void {
   if (msg.task_id === lastFinishedTask) return
+  if (msg.type === 'checkpoint') {
+    if (activeTask.value && activeTask.value !== msg.task_id) return
+    activeTask.value = msg.task_id
+    running.value = true
+    clearStreamUpdate()
+    streamingText.value = msg.content
+    reasoningText.value = msg.reasoning
+    pendingCitations = msg.citations
+    notice.value = ''
+    retryId.value = ''
+    return
+  }
   if (msg.type === 'started') {
     if (activeTask.value === msg.task_id) return
     activeTask.value = msg.task_id
@@ -718,7 +723,17 @@ function handleEvent(msg: ServerEvent): void {
     reasoningText.value = ''
     pendingCitations = []
     notice.value = ''
-    push('user', msg.query, msg.task_id)
+    retryId.value = ''
+    if (msg.last_id) {
+      // 所有标签页复用同一条提问，只替换上一次生成的内容。
+      const question = messages.value.find(m => m.taskId === msg.last_id && m.kind === 'user')
+      messages.value = messages.value.filter(m => m.taskId !== msg.last_id || m === question)
+      if (question) question.taskId = msg.task_id
+      taskTraces.delete(msg.last_id)
+    }
+    if (!msg.last_id || !messages.value.some(m => m.kind === 'user' && m.taskId === msg.task_id)) {
+      push('user', msg.query, msg.task_id)
+    }
     return
   }
   if (activeTask.value && activeTask.value !== msg.task_id) return
@@ -785,10 +800,13 @@ function handleEvent(msg: ServerEvent): void {
       void loadSessions()   // 标题/排序变了，刷新侧边栏
       break
     case 'error':
+      retryId.value = msg.task_id
+      notice.value = ''
       flushStreamUpdate()
       messages.value.push({
         id: draftId.value--, kind: 'error', text: msg.error,
-        taskId: msg.task_id, reasoning: reasoningText.value || undefined,
+        taskId: msg.task_id, taskStatus: msg.error === '任务已中断' ? 'interrupted' : 'error',
+        reasoning: reasoningText.value || undefined,
       })
       pendingCitations = []
       reasoningText.value = ''
@@ -815,7 +833,6 @@ async function loadSessions(): Promise<void> {
 function createSession(): void {
   drawerOpen.value = false
   input.value = ''
-  webSearch.value = false
   if (route.meta.settings) {
     void router.push('/')
     return
@@ -827,7 +844,6 @@ let navigation = 0
 function switchSession(id: string | null, replace = false): void {
   writeSessionPath(id, replace)
   if (id === sessionId.value && id !== null) return
-  webSearch.value = false
   pickEmptyHint()
   restoreRequest++   // 作废上一个会话仍在途的历史请求，避免误清新会话的加载态
   navigation++
@@ -836,6 +852,8 @@ function switchSession(id: string | null, replace = false): void {
   activeTask.value = ''
   stopping.value = false
   lastFinishedTask = ''
+  retryId.value = ''
+  retrying.value = false
   sessionId.value = id
   historyLoading.value = Boolean(id)
   // 立刻清掉上一个会话的界面状态。否则在 restoreHistory 返回之前，
@@ -858,20 +876,31 @@ async function restoreHistory() {
   if (!target) return
   try {
     // 历史和任务状态一起查
-    const [data, tasks] = await Promise.all([
+    const [initial, tasks] = await Promise.all([
       fetchMessages(target),
       fetchTasks(target),
     ])
+    // 任务可能在两次查询之间刚完成，补取缺失的最终回答。
+    const latest = tasks[0]
+    const missingAnswer = latest?.status === 'done'
+        && !initial.some(m => m.task_id === latest.id && m.role === 'assistant')
+    const missingQuestion = latest && !initial.some(m => m.task_id === latest.id && m.role === 'user')
+    const data = missingAnswer || missingQuestion ? await fetchMessages(target) : initial
     // 期间又切了会话 → 这次结果作废，否则会用旧会话的内容覆盖新会话
-    if (target !== sessionId.value || version !== historyVersion) return
+    if (target !== sessionId.value || version !== historyVersion || request !== restoreRequest) return
     activeTask.value = tasks.find(t => t.status === 'running')?.id ?? ''
     running.value = Boolean(activeTask.value)
     // 历史接口在提问上标记轨迹。按任务配对，避免中断的轨迹落到下一轮回答上。
     const statuses = new Map(tasks.map(t => [t.id, t.status]))
     const traced = new Set(data.filter(m => m.has_trace && m.task_id).map(m => m.task_id))
     const answered = new Set(data.filter(m => m.role === 'assistant').map(m => m.task_id))
+    const stopped = latest?.status === 'interrupted'
+        && (latest.interrupt_reason === 'user_stop' || latest.error === '已停止')
+    const failed = latest?.status === 'error' || (latest?.status === 'interrupted' && !stopped)
     const history: ChatMessage[] = []
     for (const m of data) {
+      // 回答落库早于任务完成，运行中只显示流式气泡。
+      if (m.role === 'assistant' && m.task_id === activeTask.value) continue
       const hasTrace = Boolean(m.task_id && traced.has(m.task_id))
       const taskStatus = m.task_id ? statuses.get(m.task_id) : undefined
       history.push({
@@ -889,17 +918,22 @@ async function restoreHistory() {
         stopped: m.stopped,
       })
       if (m.role === 'user' && m.task_id && hasTrace && !answered.has(m.task_id)
-          && m.task_id !== activeTask.value) {
+          && m.task_id !== activeTask.value && !(failed && m.task_id === latest.id)) {
         history.push({id: history.length, kind: 'assistant', text: '', taskId: m.task_id, hasTrace, taskStatus})
       }
+    }
+    if (failed) {
+      history.push({
+        id: history.length, kind: 'error', text: latest.error ?? '', taskId: latest.id,
+        taskStatus: latest.status, hasTrace: traced.has(latest.id) && !answered.has(latest.id),
+      })
     }
     messages.value = history
     for (const task of tasks) {
       if (task.status === 'running') loadTrace(task.id)
       else if (taskTraces.has(task.id)) loadTrace(task.id, task.status)
     }
-    // ★ 最近一条任务被中断 → 给用户一个解释（重连/切换会话时自动重算）
-    const latest = tasks[0]
+    // 只允许手动重试最近一次意外中断或失败的任务。
     if (!running.value) {
       stopping.value = false
       lastFinishedTask = latest?.id ?? ''
@@ -907,14 +941,8 @@ async function restoreHistory() {
       streamingText.value = ''
       reasoningText.value = ''
     }
-    notice.value = ''
-    if (latest?.status === 'interrupted') {
-      if (latest.error === '已停止') {
-        if (!data[data.length - 1]?.stopped) notice.value = '已停止'
-      } else {
-        notice.value = '上次的任务已中断，可以重新提问'
-      }
-    }
+    notice.value = stopped && !data[data.length - 1]?.stopped ? '已停止' : ''
+    retryId.value = failed ? latest.id : ''
     // messages 被整体替换、高度已变，重新贴底
     stickToBottom.value = true
     await nextTick()
@@ -928,16 +956,33 @@ async function restoreHistory() {
   }
 }
 
+// 只重提当前会话的最后一次失败请求，保留输入框里尚未发送的草稿。
+async function retryLast(): Promise<void> {
+  const session = sessionId.value
+  const id = retryId.value
+  const page = navigation
+  if (!session || !id || running.value || retrying.value || !connected.value) return
+  retrying.value = true
+  try {
+    stickToBottom.value = true
+    await retryTask(session, id)
+  } catch (error) {
+    if (page !== navigation) return
+    if (isAxiosError(error) && error.response?.status === 409) await restoreHistory()
+    else toast.error('重新生成失败，请稍后重试')
+  } finally {
+    if (page === navigation) retrying.value = false
+  }
+}
+
 // 前端点击发送
 async function handleSend(): Promise<void> {
   const query = input.value.trim()
-  if (!query || running.value || (sessionId.value && !connected.value)) return
+  if (!query || running.value || retrying.value || (sessionId.value && !connected.value)) return
   const page = navigation
   hapticTap()                    // 提交成功才震（手机上给一次轻触反馈）
   stickToBottom.value = true           // 自己发的消息，一定贴底
   const target = sessionId.value
-  const allowSearch = webSearch.value
-  webSearch.value = false
   input.value = ''
   running.value = true
   pendingCitations = []          // ★ 新一轮开始，清掉上一轮残留的引用
@@ -945,7 +990,7 @@ async function handleSend(): Promise<void> {
   try {
     const task = await submitTask(query, target, {
       deep_think: deepThink.value,
-      web_search: allowSearch,
+      search_preference: preferWebSearch.value ? 'prefer_search' : undefined,
     })
     if (!target) {
       void loadSessions()
@@ -963,10 +1008,7 @@ async function handleSend(): Promise<void> {
       switchSession(null, true)
       void loadSessions()
     }
-    if (!input.value) {
-      input.value = query
-      if (allowSearch) webSearch.value = true
-    }
+    if (!input.value) input.value = query
     if (missingSession) {
       toast.error('会话已不存在，请重新发送')
       return
@@ -1440,55 +1482,9 @@ watch(() => route.path, () => {
   white-space: nowrap;
 }
 
-.new-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 9px 12px;
-  /* 左右 margin 归零：缩进统一由 .sidebar-inner 的 padding 提供 */
-  margin: 8px 0;
-  border: 0.8px solid var(--border-strong);
-  border-radius: 100px;
-  background: var(--bg-raised);
-  color: var(--text-1);
-  font-size: 14px;
-  cursor: pointer;
-
-  flex-shrink: 0; /* 防止被文字压扁 */
-
-  /* 常态：黑色微阴影 */
-  box-shadow: inset 0 1px 0 var(--highlight-line),
-  0 1px 2px var(--shadow-color-1);
-
-  transition: border-color 0.2s ease,
-  background-color 0.2s ease,
-  box-shadow 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-  transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.new-btn:hover {
-  /* 改成黑色系阴影 */
-  box-shadow: inset 0 1px 0 var(--highlight-line),
-  0 4px 8px var(--shadow-color-2), /* 近距 */ 0 8px 16px var(--shadow-color-2); /* 远距 */
-  transform: translateY(-1px);
-}
-
-/* 知识库入口 */
-.kb-btn {
-  margin-top: 0;
-  /* 字号收小一档做层次即可，颜色继承全局 body 的 #0f1115 */
-  font-size: 13px;
-}
-
-.kb-btn-icon {
-  font-size: 13px;
-  line-height: 1;
-}
-
 /* 滚动容器：分组之后，滚动职责从 ul 搬到这个外层 */
 .session-scroll {
-  /* 顶部不留白，紧接按钮区。
+  /* 顶部不留白，紧接标题区。
      右侧 -12px：抵消 .sidebar-inner 的 padding-right，让容器铺到侧边栏边缘，
      滚动条才会落在最外侧的填充区里。
      左侧不动 —— 外层 padding-left 已经提供了缩进 */
@@ -1758,14 +1754,34 @@ watch(() => route.path, () => {
 }
 
 .notice {
-  margin: 0 20px 8px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: var(--warning-wash);
-  color: var(--warning-text);
+  margin: 0 var(--assistant-content-inset) 8px;
+  color: var(--text-2);
   font-size: 13px;
 }
 
+.retry-answer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-raised);
+  color: var(--text-1);
+  border: 1px solid var(--border);
+  padding: 5px 12px;
+  border-radius: 99px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .retry-answer:hover:enabled { background: var(--composer-menu-hover); }
+}
+.retry-answer:focus-visible { outline: 2px solid var(--accent); }
+.retry-answer:disabled {
+  opacity: .55;
+  cursor: default;
+}
 
 .empty-hint {
   margin: 0;
@@ -1881,8 +1897,8 @@ watch(() => route.path, () => {
   padding: 0;
   border-radius: 50%;
   border: none;
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--send-bg);
+  color: var(--bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1892,23 +1908,18 @@ watch(() => route.path, () => {
   transition: background 0.15s, transform 0.1s;
 }
 
-.send-btn:active {
-  transform: scale(0.95);
-}
-
 @media (hover: hover) {
   .send-btn:hover:not(:disabled) {
-    background: var(--accent-hover);
+    background: color-mix(in srgb, var(--send-bg) 85%, var(--bg));
   }
 }
 
 .send-btn:active:not(:disabled) {
-  background: var(--accent-hover);
+  background: color-mix(in srgb, var(--send-bg) 80%, var(--bg));
   transform: scale(0.97);
 }
 
 .send-btn:disabled {
-  background: var(--accent-border);
   cursor: not-allowed;
 }
 
@@ -2091,11 +2102,6 @@ watch(() => route.path, () => {
 @media (max-width: 380px) {
   .sider-title {
     font-size: 14px;
-  }
-
-  .new-btn {
-    font-size: 13px;
-    padding: 8px 10px;
   }
 }
 

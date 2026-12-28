@@ -196,6 +196,8 @@ async def test_user_stop_persists_partial_answer_and_broadcasts(client, monkeypa
 
         tasks = (await client.get(f"/api/session/{sid}/tasks")).json()
         assert tasks[0]["status"] == "interrupted"
+        assert tasks[0]["interrupt_reason"] == "user_stop"
+        assert sid not in sse_service.checkpoints
         assert tasks[0]["created_at"].endswith("Z")
         assert tasks[0]["finished_at"].endswith("Z")
         assert buffered_trace == active_trace["events"]
@@ -251,6 +253,7 @@ async def test_task_timeout_releases_session_and_reports_error(client, monkeypat
         assert cancelled.is_set()
         tasks = (await client.get(f"/api/session/{sid}/tasks")).json()
         assert tasks[0]["status"] == "error"
+        assert sid not in sse_service.checkpoints
         assert tasks[0]["finished_at"] is not None
 
         monkeypatch.setattr(settings, "agent_task_timeout", 2)

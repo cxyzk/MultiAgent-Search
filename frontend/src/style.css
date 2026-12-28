@@ -10,6 +10,12 @@
     --theme-light: #fff;
     --theme-dark: #222222;
     --settings-canvas: #efefef;
+    --send-bg: #191919;
+    --theme-switch-track: #e7e7e7;
+    --theme-switch-selected: #fff;
+    --theme-switch-outline: #dbdbdb;
+    --theme-switch-icon: #171717;
+    --theme-switch-stroke: 1.5;
     --accent-hover: #2563eb;
     /* 表面：层级越靠前越亮 */
     --bg:                #fff;
@@ -18,6 +24,7 @@
     --bg-inset:          #f6f8fa;                     /* 代码块 */
     --bg-hover:          #f3f4f6;
     --bg-hover-strong:   #e9ebef;                     /* 列表整行 hover */
+    --composer-menu-hover: #e8e8e8;
     --bg-hover-inset:    rgba(15, 23, 42, 0.07);      /* 代码块内按钮 hover */
     --bg-active:         #e5e7eb;
 
@@ -77,12 +84,19 @@
 
 html[data-theme="dark"] {
     --settings-canvas: #111111;
+    --send-bg: #f0f0f0;
+    --theme-switch-track: #2a2a2a;
+    --theme-switch-selected: #555;
+    --theme-switch-outline: transparent;
+    --theme-switch-icon: #f0f0f0;
+    --theme-switch-stroke: 2;
     --bg: #191919;
     --bg-sunken: #111111;
     --bg-raised: #222222;
     --bg-inset: #2b2b2b;
     --bg-hover: #323232;
     --bg-hover-strong: #404040;
+    --composer-menu-hover: #404040;
     --bg-hover-inset: rgb(255 255 255 / 9%);
     --bg-active: #444;
     --text-1: #f0f0f0;

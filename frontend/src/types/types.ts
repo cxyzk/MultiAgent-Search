@@ -59,7 +59,8 @@ export interface TaskTrace {
 
 // 后端 sse 推送的事件：按 type 可辨识的联合类型，和后端协议一一对应
 export type ServerEvent =
-  | { type: 'started'; query: string; task_id: string }
+  | { type: 'started'; query: string; task_id: string; last_id?: string }
+  | { type: 'checkpoint'; task_id: string; content: string; reasoning: string; citations: Citation[] }
   | TraceEvent
   | { type: 'progress'; round: number; tools: string[]; args?: string[]; task_id: string }
   | { type: 'tool_result'; tool: string; task_id: string }

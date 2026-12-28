@@ -70,6 +70,17 @@ async def test_milvus_http_and_permissions(client, db_session, monkeypatch):
         assert not await milvus.run(lambda c: c.query(name, filter="version > 0", limit=10, output_fields=["chunk_id"]))
 
 
+async def test_scoped_hybrid_and_neighbors(db_session):
+    svc = KBService(db_session)
+    await svc.add_document("同词干扰项", "数据库 数据库 数据库")
+    doc = await svc.add_document("维护手册", "数据库 " + "x" * 496 + "检查网络配置")
+    result = await kb_search("数据库", title="维护手册", top_k=1)
+    hit, = result["results"]
+    assert hit["document_id"] == doc["id"]
+    assert hit["context"][0]["content"] == "检查网络配置"
+    assert (await kb_search("数据库", document_id="absent"))["status"] == "empty"
+
+
 async def test_milvus_degrade_and_reindex(db_session, monkeypatch):
     monkeypatch.setattr(settings, "embedding_api_key", "")
     svc = KBService(db_session)
@@ -141,6 +152,7 @@ async def test_retrieval_corpus(db_session, monkeypatch):
     assert not [row for row in rows if "error" in row]
     # 切换前的 33 题基线，首位命中 29 题，前五命中全部。
     counts = summarize(rows)
+    print("BM25", counts)
     assert counts["hit5"] == 1
     assert counts["hit1"] >= 29 / 33
 

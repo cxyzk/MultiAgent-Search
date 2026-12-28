@@ -110,4 +110,5 @@ async def test_restart_only_interrupts_running_tasks(db_session):
         tasks = TaskService(db)
         assert await tasks.status("restart", "finished") == "done"
         assert await tasks.status("restart", "unfinished") == "interrupted"
+        assert (await db.get(Task, "unfinished")).interrupt_reason == "restart"
         assert (await db.get(Task, "unfinished")).finished_at is not None

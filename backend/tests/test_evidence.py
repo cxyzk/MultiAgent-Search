@@ -71,8 +71,46 @@ async def submit(client, **payload):
     return task
 
 
+async def test_search_preference_is_request_only_and_history_uses_traces(client, monkeypatch):
+    prompts, searches = [], []
+
+    async def search(query):
+        searches.append(query)
+        return {"results": [{"url": "https://example.org", "content": "检索片段"}]}
+
+    async def model(messages, tools, *args, **kwargs):
+        if messages[-1]["role"] == "user":
+            prompts.append((messages, {t["function"]["name"] for t in tools}))
+            if messages[-1]["content"] == "帮我搜索":
+                call = {"id": "web", "type": "function",
+                        "function": {"name": "tavily_search", "arguments": '{"query":"资料"}'}}
+                return "", [call], {"role": "assistant", "content": "", "tool_calls": [call]}
+        return "回答", [], {"role": "assistant", "content": "回答"}
+
+    monkeypatch.setattr(main, "tavily_search", search)
+    monkeypatch.setattr(graph, "_call_model", model)
+    first = await submit(client, query="帮我搜索")
+    sid = first["session_id"]
+    await submit(client, session_id=sid, query="刚才查了吗", search_preference="prefer_search")
+    await submit(client, session_id=sid, query="你好")
+    await submit(client, session_id=sid, query="前几轮查过吗")
+    tasks = (await client.get(f"/api/session/{sid}/tasks")).json()
+    assert len(tasks) == 4
+    assert all("web_search" not in task and "search_preference" not in task for task in tasks)
+    online = {"tavily_search", "search_agent", "fetch_url"}
+    assert all(online <= tools for _, tools in prompts)
+    assert ["本次请求偏好联网查证" in messages[0]["content"] for messages, _ in prompts] == [
+        False, True, False, False,
+    ]
+    assert searches == ["资料"]
+    history = [m["content"] for m in prompts[-1][0] if m["role"] == "assistant"]
+    assert history[-3:] == ["【该轮已联网取得资料，未必能证实结论】\n回答", "回答", "回答"]
+    visible = (await client.get(f"/api/session/{sid}/messages")).json()
+    assert [m["content"] for m in visible if m["role"] == "assistant"] == ["回答"] * 4
+
+
 @pytest.mark.parametrize("legacy", [False, True])
-async def test_recall_uses_display_order_with_web_search_disabled(client, monkeypatch, legacy):
+async def test_recall_uses_display_order_without_new_search(client, monkeypatch, legacy):
     a = {"url": "https://example.org/a", "title": "甲", "content": "客流增长 17%"}
     b = {"url": "https://example.org/b", "title": "乙", "content": "另一组数据"}
     answer = "## 参考来源\n1. [乙](https://example.org/b)\n2. [甲](https://example.org/a)"
@@ -92,7 +130,7 @@ async def test_recall_uses_display_order_with_web_search_disabled(client, monkey
         else:
             names = {tool["function"]["name"] for tool in tools}
             assert "recall_evidence" in names
-            assert names.isdisjoint({"fetch_url", "tavily_search", "search_agent"})
+            assert {"fetch_url", "tavily_search", "search_agent"} <= names
             name, args = "recall_evidence", {"source_number": 2}
         function = {"name": name, "arguments": json.dumps(args)}
         call = SimpleNamespace(id="call", function=SimpleNamespace(**function))
@@ -102,7 +140,7 @@ async def test_recall_uses_display_order_with_web_search_disabled(client, monkey
 
     monkeypatch.setattr(main, "tavily_search", search)
     monkeypatch.setattr(graph, "_call_model", model)
-    first = await submit(client, query="查客流", web_search=True)
+    first = await submit(client, query="查客流")
     sid = first["session_id"]
     async with SessionLocal.begin() as db:
         saved = await db.scalar(select(Message).where(Message.task_id == first["task_id"], Message.content == answer))
@@ -138,7 +176,7 @@ async def test_recall_uses_display_order_with_web_search_disabled(client, monkey
     finally:
         current_task.reset(token)
 
-    second = await submit(client, session_id=sid, query="刚才第二个来源怎么说？", web_search=False)
+    second = await submit(client, session_id=sid, query="刚才第二个来源怎么说？")
     messages = (await client.get(f"/api/session/{sid}/messages")).json()
     assert messages[-1]["content"] == a["content"]
     trace = (await client.get(f"/api/session/{sid}/tasks/{second['task_id']}/trace")).json()
@@ -152,7 +190,7 @@ async def test_recall_uses_display_order_with_web_search_disabled(client, monkey
         assert first_source["reference_order"][1]["url"] == a["url"]
     finally:
         current_task.reset(token)
-    other_session = await submit(client, query="查客流", web_search=True)
+    other_session = await submit(client, query="查客流")
     async with SessionLocal.begin() as db:
         message = await db.scalar(select(Message).where(
             Message.task_id == other_session["task_id"], Message.role == "tool",

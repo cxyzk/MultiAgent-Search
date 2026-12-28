@@ -33,7 +33,7 @@ WEATHER_AGENT_SCHEMA = tool_schema(
 
 async def run_main_agent(query: str, on_progress=None, history: list[dict] | None = None,
                          on_token=None, on_message=None, deep_think: bool = False,
-                         on_reasoning=None, allow_search: bool = True,
+                         on_reasoning=None, search_preference: str | None = None,
                          kb_titles: list[str] | None = None,
                          history_loader: HistoryLoader | None = None) -> str:
     now = datetime.now()
@@ -68,29 +68,25 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
         skill_catalog=skill_catalog or "（暂无已安装技能）",
     )
 
-    if allow_search:
-        tools.extend([TAVILY_TOOL_SCHEMA, SEARCH_AGENT_SCHEMA, FETCH_URL_TOOL_SCHEMA])
-        tool_map.update(tavily_search=tavily_search, search_agent=run_search_agent, fetch_url=fetch_url)
-    else:
-        # 本轮未授权网页搜索和读取，不提供搜索工具、搜索子智能体和网页读取工具。
-        system_prompt += (
-            "\n\n【系统限制】用户已关闭联网搜索：tavily_search、search_agent 和 fetch_url 均不可用。"
-            "不要尝试联网、也不要承诺稍后重试；基于已有知识回答，"
-            "对可能过时的信息如实说明。"
-        )
-
-    if history_loader and not enabled:
-        system_prompt += "\n用户关闭了长期记忆。仅使用当前会话，禁止声称保存了记忆或查看了其他会话。"
-
     if re.fullmatch(r"(?:请)?(?:继续|接着)(?:说|讲|写|往下说|往下讲|往下写)?(?:吧|啊|呢)?[。！!，,~～…]*", query.strip()):
         tools = []
         tool_map = {}
         system_prompt += (
-            "\n本轮是简短续聊。只接着当前会话最近一轮的内容继续，不启动调研。"
+            "\n本轮是简短续聊。只接着当前会话最近一轮的内容继续，通常不启动调研。"
             "优先完成上一条回答未讲完的部分或明确提出的下一步。"
-            "如果没有当前会话的问答、方向不明确或需要新资料，简短询问用户想继续哪部分。"
+            "如果没有当前会话的问答或方向不明确，简短询问用户想继续哪部分。"
             "账号记忆不能单独作为续聊主题。"
         )
+    tools.extend([TAVILY_TOOL_SCHEMA, SEARCH_AGENT_SCHEMA, FETCH_URL_TOOL_SCHEMA])
+    tool_map.update(tavily_search=tavily_search, search_agent=run_search_agent, fetch_url=fetch_url)
+    if search_preference == "prefer_search":
+        system_prompt += (
+            "\n\n本次请求偏好联网查证。公开来源能提高事实准确性或补充有效依据时，优先查证再回答。"
+            "不必为纯写作、翻译或无事实查证需求的任务搜索。用户明确要求不联网时遵守。"
+        )
+
+    if history_loader and not enabled:
+        system_prompt += "\n用户关闭了长期记忆。仅使用当前会话，禁止声称保存了记忆或查看了其他会话。"
 
     budget = history_budget(system_prompt, tools, query)
     return await run_agent_graph(

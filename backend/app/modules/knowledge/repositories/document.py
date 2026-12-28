@@ -3,6 +3,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Document, DocumentIndex
+from ..schemas import DocumentFilter
 
 
 class DocumentRepository:
@@ -35,19 +36,24 @@ class DocumentRepository:
         return (await self.db.scalars(stmt)).all()
 
     @staticmethod
-    def _published(*fields):
-        return (select(*fields).select_from(Document).join(DocumentIndex)
+    def _published(*fields, document: DocumentFilter | None = None):
+        stmt = (select(*fields).select_from(Document).join(DocumentIndex)
                 .where(DocumentIndex.state == "ready"))
+        if document and document.document_id:
+            stmt = stmt.where(Document.id == document.document_id)
+        if document and document.title:
+            stmt = stmt.where(Document.title == document.title)
+        return stmt
 
-    async def visible(self, *, dense=False, model=None, collection=None):
-        stmt = self._published(Document.id, DocumentIndex.version)
+    async def visible(self, *, dense=False, model=None, collection=None, document=None):
+        stmt = self._published(Document.id, DocumentIndex.version, document=document)
         if dense:
             stmt = stmt.where(DocumentIndex.vector_count == DocumentIndex.chunk_count,
                               DocumentIndex.vector_model == model, DocumentIndex.vector_collection == collection)
         return dict((await self.db.execute(stmt)).all())
 
-    async def text_scope(self):
-        stmt = self._published(Document.id, DocumentIndex.version, DocumentIndex.chunk_count)
+    async def text_scope(self, document=None):
+        stmt = self._published(Document.id, DocumentIndex.version, DocumentIndex.chunk_count, document=document)
         rows = (await self.db.execute(stmt)).all()
         return {doc_id: version for doc_id, version, _ in rows}, sum(count for _, _, count in rows)
 

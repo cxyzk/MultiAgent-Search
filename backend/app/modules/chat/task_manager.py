@@ -1,6 +1,7 @@
 """单进程任务调度。后台回调只捕获工厂，不持有请求级数据库会话。"""
 import asyncio
 import uuid
+from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -21,15 +22,22 @@ class TaskNotFound(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class RetryRequest:
+    session_id: str
+    last_id: str
+
+
 class TaskManager:
     def __init__(self, factory: async_sessionmaker[AsyncSession]):
         self.factory = factory
         self.runner = TaskRunner(factory)
 
-    async def start(self, req: TaskRequest) -> TaskResponse:
+    async def start(self, req: TaskRequest | RetryRequest) -> TaskResponse:
         new_session = req.session_id is None
         session_id = req.session_id or str(uuid.uuid4())
-        req = req.model_copy(update={"session_id": session_id})
+        if isinstance(req, TaskRequest):
+            req = req.model_copy(update={"session_id": session_id})
         if session_id in _active:
             async with self.factory() as db:
                 if not await SessionService(db).exists(session_id):
@@ -40,7 +48,11 @@ class TaskManager:
         control = TaskControl(task_id)
         _active[session_id] = control
         try:
-            history = await self.runner.prepare(req, task_id, new_session=new_session)
+            if isinstance(req, RetryRequest):
+                control.last_id = req.last_id
+                req, history = await self.runner.prepare_retry(session_id, req.last_id, task_id)
+            else:
+                history = await self.runner.prepare(req, task_id, new_session=new_session)
             if new_session:
                 sse_service.buffer_first_turn(session_id, task_id)
         except BaseException:

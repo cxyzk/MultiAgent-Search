@@ -37,12 +37,21 @@ export function useChatStream(options: ChatStreamOptions) {
     const suffix = firstTask ? '?first_task=' + encodeURIComponent(firstTask) : ''
     source = new EventSource(`/api/events/${sessionId}${suffix}`)
 
+    // 历史和任务状态先对齐，再按收到顺序应用快照和后续增量。
+    let waiting: ServerEvent[] | null = null
     async function syncHistory() {
       if (gen !== generation) return
+      const events: ServerEvent[] = []
+      waiting = events
       try {
         await options.onOpen?.()
       } catch (e) {
         console.error('恢复会话失败', e)
+      } finally {
+        if (gen === generation && waiting === events) {
+          waiting = null
+          for (const message of events) options.onEvent(message)
+        }
       }
     }
 
@@ -57,7 +66,9 @@ export function useChatStream(options: ChatStreamOptions) {
     source.onmessage = (event: MessageEvent<string>) => {
       if (gen !== generation) return              // 旧连接的残留事件：直接丢弃
       try {
-        options.onEvent(JSON.parse(event.data) as ServerEvent)
+        const message = JSON.parse(event.data) as ServerEvent
+        if (waiting) waiting.push(message)
+        else options.onEvent(message)
       } catch (e) {
         console.error('SSE 消息解析失败', e, event.data)
       }

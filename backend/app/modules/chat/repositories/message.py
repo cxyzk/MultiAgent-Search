@@ -16,6 +16,13 @@ class MessageRepository:
             tool_calls=tool_calls, tool_call_id=tool_call_id, reasoning=reasoning,
         ))
 
+    async def reassign_question(self, session_id: str, last_id: str, task_id: str) -> bool:
+        result = await self.db.execute(
+            update(Message).where(Message.session_id == session_id, Message.task_id == last_id,
+                                  Message.role == "user").values(task_id=task_id)
+        )
+        return result.rowcount == 1
+
     async def list_visible(self, session_id: str, owner_id: int):
         stmt = (
             select(Message.role, Message.content, Message.created_at,
@@ -29,6 +36,10 @@ class MessageRepository:
                 Message.role.in_(("user", "assistant")),
                 Message.tool_calls.is_(None),
                 Message.content != "",
+                # 仅隐藏重试后已不再关联提问的旧回答，主动停止的部分回答仍可见。
+                Message.task_id.is_(None) | Task.status.not_in(("error", "interrupted")) | Message.task_id.in_(
+                    select(Message.task_id).where(Message.session_id == session_id, Message.role == "user")
+                ),
             )
             .order_by(Message.id.asc())
         )

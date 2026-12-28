@@ -25,6 +25,13 @@ logger = logging.getLogger(__name__)
 _REWRITE_TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 
 
+def needs_rewrite(query: str) -> bool:
+    """短关键词、明确的单问直接检索。只对冗长或含糊的表达尝试改写。"""
+    return (len(query) > 60
+            or bool(re.search(r"之前说的|那个|这种情况|怎么回事|来着|顺便|另外", query))
+            or len(re.findall(r"[?？]", query)) > 1)
+
+
 async def rewrite_query(query: str) -> list[str]:
     """返回 1~3 条改写后的查询；任何失败都返回 [原问题]。"""
     try:
@@ -52,7 +59,7 @@ async def rewrite_query(query: str) -> list[str]:
         queries = json.loads(content)
         if not isinstance(queries, list):
             raise ValueError("改写结果不是数组")
-        cleaned = [str(item).strip() for item in queries if str(item).strip()]
+        cleaned = [item.strip() for item in queries if isinstance(item, str) and item.strip()]
         return cleaned[:3] or [query]
     except ModelBudgetExceeded:
         return [query]

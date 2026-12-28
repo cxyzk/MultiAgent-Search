@@ -9,13 +9,13 @@
 - **任务调度**：主智能体选择工具或子智能体，汇总结果作答。
   - `tavily_search`：主智能体直接调用 Tavily API，时事查询走新闻索引并按天数过滤。
   - `weather_agent`：天气查询（Open-Meteo API，无需 key；支持当前实况、昨天/今天/明天/指定日期、多日预报与历史，国内外城市均可）
-- **网页读取**：开启网络搜索后，主智能体可直接用 `fetch_url` 读取链接。
+- **网页读取**：主智能体可按需用 `fetch_url` 读取链接，联网偏好不会限制工具权限。
 - **知识库 RAG**：上传 `.md` / `.txt` / `.pdf` / `.html` 或粘贴文本，切块入库后检索，命中片段带引用回显
   - **结构感知切分**：按 Markdown 标题分层（`heading_path` 进每块前缀）、**代码围栏整体成块**、保留缩进与空行——切分是地基，切坏了精排也救不回来
   - **三种检索模式**（`RETRIEVER` 环境变量）：`bm25` 关键词 / `embedding` 语义 / `hybrid`（RRF 融合两路召回）
   - **两阶段检索**（`RERANK_ENABLED`）：先多召回 20 条，再交给 `bge-reranker-v2-m3` 精排取 top_k——实测把"碰巧含关键词"的片段换成真正答案片段
-  - **查询改写**（`QUERY_REWRITE_ENABLED`）：口语化问题 → 1~3 条检索式，多路召回后按 `chunk_id` 合并
-  - `kb_search` 是**主智能体的普通工具**，不是子智能体——检索是确定性调用，不需要模型内部多轮决策
+  - 开启 `QUERY_REWRITE_ENABLED` 后，清晰的短问直接检索，复杂问题同时检索原查询和最多 3 条改写
+  - 主智能体通过 `kb_search` 检索管理员发布的共享文档，支持按标题或文档 ID 限定范围
   - Milvus 存储切片和向量，使用 Jieba 中文分词、标题加权、BM25 和余弦相似度检索
 - **移动端适配**：响应式布局，`≤768px` 时侧边栏变抽屉、聊天区全屏，适配刘海屏安全区与 iOS 键盘
 - **会话持久化**：会话与消息落盘 PostgreSQL（SQLAlchemy 2.0 async + asyncpg）。存储侧保留**全量轨迹**（assistant 中间轮 / tool 调用结果 / 最终回答，逐条增量落库），回填侧只喂**文本轮**（用户提问 + 最终回答），工具噪音不进上下文
@@ -27,7 +27,7 @@
 - **自动化测试**：`pytest` 覆盖关键路径（会话 CRUD / 重命名持久化 / 任务状态流转 / 知识库上传检索 / SSE 生成器与队列），GitHub Actions 跑 CI——**测试防回归、评测量质量**，两者分工不同
 - **可观测性**：每次 LLM 调用落 `llm_calls` 表（prompt / completion / **缓存命中** / 耗时 / agent 名），按 task 汇总后随 `result` 事件推给前端——回答下方显示"2 次调用 · 1.2k tokens · LLM 2.0s"
 - **实时过程可视化**：调度决策、工具执行、最终回答通过 SSE 逐条推送（token 级流式），前端日志式呈现、断线自动重连
-- **网络搜索**：在输入框的工具菜单中为单条消息开启。主智能体按需选择直接调用 `tavily_search` 或委派 `search_agent`。复杂搜索可由子智能体规划查询、评估来源并按需补搜。
+- **网络搜索**：主智能体默认按需联网。输入框的「工具 → 网络搜索」可临时提高查证优先级。简单查询直接调用 `tavily_search`，复杂任务可委派 `search_agent` 规划查询、评估来源并按需补搜。
 - **执行轨迹**：搜索、天气和知识库步骤实时显示在对应提问下。结构化事件按任务写入 `task_trace_events`，刷新后可在聊天页展开查看。
 - **聊天式前端**：Vue3 + TypeScript，Markdown 渲染 + 代码语法高亮
 
@@ -123,7 +123,7 @@ graph TB
 
 表结构由 `backend/migrations` 管理。修改 ORM 后，在 backend 目录执行 `python -m alembic revision --autogenerate -m "change"`，审查生成的脚本，再执行 `python -m alembic upgrade head`。几个核心决策：
 
-空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `a91ce42b3d70`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。升级前请确认文档可供所有登录用户检索，并按[旧库升级说明](docs/Milvus本地部署与知识库设计.md#旧库升级)处理。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
+空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `00d659b9f15d`，无需手动 stamp。首次初始化后，在 backend 目录执行 `python -m app.modules.auth admin` 激活管理员。已有数据库请使用 `python -m alembic upgrade head`。升级前请确认文档可供所有登录用户检索，并按[旧库升级说明](docs/Milvus本地部署与知识库设计.md#旧库升级)处理。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
 
 升级到 `31cad6fe4580` 时，旧聊天和知识库时间默认按 PostgreSQL 会话的 `TimeZone` 转换。如果旧应用使用了不同的本地时区，请显式指定，例如 `python -m alembic -x legacy_timestamp_timezone=Asia/Shanghai upgrade head`。旧登录会话的过期时间固定按 UTC 转换。
 
@@ -140,7 +140,7 @@ ORDER BY start_seq;
 
 ### 历史来源追问
 
-主 Agent 可用 `recall_evidence` 查询当前用户、当前会话中已完成任务的搜索和网页证据。按编号查询时，使用最近一轮取得网页证据的回答，优先采用参考来源列表的顺序。新回答将 URL 顺序写入 `messages.reference_urls`，旧回答按需解析 Markdown。按主题查询时，工具匹配已保存的标题、URL 和正文片段，默认返回 3 条。关闭网络搜索后仍可查阅这些历史资料。
+主 Agent 可用 `recall_evidence` 查询当前用户、当前会话中已完成任务的搜索和网页证据。按编号查询时，使用最近一轮取得网页证据的回答，优先采用参考来源列表的顺序。新回答将 URL 顺序写入 `messages.reference_urls`，旧回答按需解析 Markdown。按主题查询时，工具匹配已保存的标题、URL 和正文片段，默认返回 3 条。无需联网即可查阅这些历史资料。
 
 - **存全量、喂精简**：存储侧保留完整事件流——`user` 提问、`assistant` 中间轮（带 `tool_calls`）、`tool` 结果、最终回答，逐条增量落库；回填 LLM 只取**文本轮**（`role IN (user, assistant)`、`tool_calls IS NULL`、`content != ''`）。调试时可完整回放，上下文里没有工具噪音
 - **事件流模型**：一条消息一行（不是一问一答一行），`tool_call_id` 负责配对"调用声明 ↔ 调用结果"；一次询问落库行数 = 1 (user) + R (assistant 行) + T (tool 行)
@@ -156,26 +156,22 @@ ORDER BY start_seq;
 
 ### 检索流程
 
-上传文档 → 解析（md/txt/pdf/html）→ 切块 → 向量化 → 入库 → 检索 → 精排。检索链路对调用方只暴露一个 `Retriever` Protocol（`search(query, top_k)`）：`bm25` / `embedding` / `hybrid` 三种实现，外层可再套 `RerankedRetriever`（多召回 + 精排），全部通过配置切换，`kb_search` 工具与 `/kb/search` 接口零改动。
+管理员负责上传、删除和调试。所有登录用户都可以通过主智能体检索已发布的共享资料。上传者不决定文档的可见性。
 
-### 为什么 RAG 是工具而不是子智能体
+`kb_search` 与管理员的 `POST /api/kb/search` 都支持可选的 `title` 和 `document_id`。完整标题相同的多份文档都会参与检索，指定 ID 可以限定一份。两项同时给出时取交集。PostgreSQL 先查询符合条件的已发布版本，再通过 Milvus 的 `version in [...]` 限定关键词和向量召回。无匹配时直接返回空，精排前和对外返回前复核版本。
 
-判断标准只有一条：**这个子任务内部需不需要模型自己做多轮决策？**
+### 主智能体与检索工具
 
 | | 内部要决策吗 | 结论 |
 |---|---|---|
 | `search_agent` | 规划检索、评估来源、补充证据 | 搜索子智能体 |
 | `tavily_search` | 查询选择和证据判断由主智能体负责 | 普通工具 |
 | `weather_agent` | 不要（一次 API + 格式化） | 严格说也不需要 |
-| **`kb_search`** | **不要**（`query → top_k`，纯确定性调用） | **做成普通工具** |
+| `kb_search` | 主智能体判断证据是否足够 | 普通工具 |
 
-三条具体理由：
+主智能体直接读取命中片段。工具返回 `ok`、`partial`、`empty` 或 `error`。未覆盖全部已识别的报错码，或普通查询的词面覆盖不足一半时，`partial` 提醒主智能体核对原文并视需要补查。这个信号不能判断答案正确性。
 
-1. **信息损耗**：子 agent 拿到 5 条 chunk 要先读一遍、再总结一遍，主 agent 再总结一遍——三次总结，而 RAG 要的恰恰是**原文照搬**
-2. **工具执行和进度**：普通工具共用单次提问的并发槽位，默认 3 个。通过子 Agent 执行时，主 Agent 会等待子 Agent 完成，子 Agent 的内部进度仍由自己的回调处理（见第 3 点）
-3. **执行路径更短**：`kb_search` 直接由主图调用，聊天页可展示这一步的状态和命中数
-
-**升级路径是无痛的**：工具名和 schema 都不变，只把 `tool_map["kb_search"]` 从函数换成 `run_kb_agent`，主 prompt 和前端零改动。何时才该升级：需要 query 改写 / 多跳检索、rerank + 多路召回融合、或要塞几十个片段只回传结论。
+只有聊天工具会按需改写、合并候选、检查报错码和补充上下文。管理员调试接口和固定评测直接使用基础检索及配置的精排，便于单独评估召回效果。
 
 ### 切分与检索
 
@@ -194,7 +190,9 @@ ORDER BY start_seq;
   | `hybrid` | BM25 + 向量两路，RRF 融合 | 关键词与语义互补；两路都认可的结果排最前 |
 
 - **两阶段检索**（`reranked_retriever.py` + `rerank.py`）：先召回 20 条候选，再调 `bge-reranker-v2-m3` 精排取 `top_k`。实测同一 query：「多智能体怎么调度」召回阶段 Top1 是"碰巧含关键词"的文档开头（BM25 11.09），精排后变成真正答案所在的「功能」节（relevance 0.88）；rerank 失败自动降级为召回顺序
-- **查询改写**（`query_rewrite.py`）：口语化问题先交给 LLM 改写成 1~3 条检索式（"那个缓存的东西怎么实现的来着" → `缓存 实现 原理`），多路并发召回后按 `chunk_id` 去重合并；解析失败一律降级为原问题
+- 启用查询改写后，超过 60 字、含模糊指代等表达或有多个问号的查询才调用改写模型。始终保留传入工具的原查询，最多增加 3 条去重后的改写。并行召回后按切片 ID 合并，原查询与全部改写各占一半排名权重，最后按原查询统一精排。改写失败时原查询仍参与检索。
+- BM25 过滤仅匹配「问题」「解决」等泛词的噪声。对 `ERR-1234`、`ORA-00942` 等已识别的错误码，要求候选标题或正文至少匹配一个完整代码。普通术语保留语义召回。
+- 前两个命中可附带同文档同版本的相邻原文 `context`。每侧最多 200 字，保留切片 ID，跳过已命中片段和检测到的新章节。
 - **索引**：Milvus 按文档增量写入，文本校验通过后发布
 - **不硬凑**：BM25 要求 `score > 0`、向量要求余弦 `≥ 0.3`，不相关查询返回空
 - **降级**：embedding 调用失败（网络 / 429）不阻塞入库——该文档退化为 BM25 可检索，之后可跑 `scripts/reindex_embeddings.py` 补向量
@@ -271,6 +269,14 @@ ORDER BY start_seq;
 ## 任务状态与崩溃恢复
 每次提交在 `tasks` 表留一条执行记录：`running` → `done` / `error`（附错误原因与耗时）；进程被杀来不及收尾的任务，由下次启动批量标记为 `interrupted`（启动善后）。前端重连后按任务状态（而非聊天记录）恢复"思考中"判定，中断的任务会显示提示条。任务记录只随会话删除级联清理。
 
+### 网页重连与重新生成
+
+后台单进程按会话保留运行中任务的一份内存快照。刷新或重连时，网页通过 SSE 的 `checkpoint` 事件补回已有正文、思考内容和引用，搜索与天气子图的进度从原有任务轨迹加载。任务结束即释放快照，无需额外数据库连接池或检查点表。
+
+搜索工具始终可用。默认按需联网，明确要求搜索或问题依赖实时信息时直接联网。「网络搜索」偏好只保留在当前页面内存中，刷新后恢复按需联网。选中时，`POST /api/task` 携带临时提示 `"search_preference": "prefer_search"`，任务记录不保存该偏好。用户明确要求不联网时，仍可回查会话中已保存的证据。
+
+最近一次生成失败或意外中断时，「重新生成」调用 `POST /api/session/{session_id}/tasks/{last_id}/retry`。服务端核对最后一次任务 ID，复用原提问和深度思考选项，按需联网。每次生成单独记录执行轨迹和用量。SSE 的 `started` 事件携带 `last_id`，各标签页原地替换失败提示。主动停止仍保留部分回答。详见[第五阶段实施方案](docs/第五阶段实施方案.md)。
+
 ## 流式推送迁移实录（WebSocket → SSE）
 
 推送是纯单向流（进度 / token / 结果），而客户端上行全是普通 HTTP——WebSocket 的双向通道只用了一半。迁移到 SSE 后，`EventSource` 自带断线重连（手写重连逻辑整个删掉），服务端从"连接字典 + accept 循环"简化为"会话队列 + StreamingResponse"。
@@ -328,7 +334,7 @@ python -m evals.runner multi_turn_coref_001  # 只跑指定用例（调 prompt �
 ## 快速开始
 
 ```bash
-# 后端（Python 3.10+）
+# 后端（建议 Python 3.12，与 CI 一致）
 cd backend
 python -m venv .venv && .venv/Scripts/activate   # Windows；macOS/Linux 用 source .venv/bin/activate
 pip install -r requirements.txt
@@ -356,7 +362,7 @@ npm run dev                                       # 页面起在 :5173，/api �
 | `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | 向量检索（硅基流动 `BAAI/bge-m3`）；不配则自动退化为纯 BM25 |
 | `RETRIEVER` | 检索模式：`bm25`（默认）/ `embedding` / `hybrid` |
 | `RERANK_ENABLED` / `RERANK_MODEL` | 两阶段检索的精排（硅基流动 `BAAI/bge-reranker-v2-m3`）；默认关闭 |
-| `QUERY_REWRITE_ENABLED` | 查询改写（每次检索多一次 LLM 调用）；默认关闭 |
+| `QUERY_REWRITE_ENABLED` | 按需查询改写，触发时增加一次 LLM 调用，默认关闭 |
 
 ### 手机访问（同一局域网）
 
@@ -378,7 +384,7 @@ Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq 'WLA
 
 管理员负责上传和管理文档。所有登录用户都能在聊天中检索和引用已发布文档，包括升级前未共享的文档。
 
-1. 点侧边栏「📚 知识库」打开抽屉
+1. 使用管理员账号打开账号菜单，进入「设置 → 管理员设置 → 知识库」。手机端在设置列表底部点「知识库」。普通用户看不到管理入口。
 2. 上传 `.md` / `.txt` / `.pdf` / `.html`（≤5MB）或粘贴文本——可点选也可直接拖拽
 3. 点文档可展开查看切分结果，也可用「检索调试」直接看当前检索器的命中排序
 4. 回到聊天，问库内相关内容即可——主智能体会自动调 `kb_search`，回答下方可展开「参考片段」
@@ -470,7 +476,6 @@ docs/
 - [x] **自动化测试与 CI**：pytest 覆盖关键路径（独立测试库 + mock LLM），GitHub Actions 自动运行
 - [x] **Embedding 检索器与混合检索**：bge-m3 向量 + RRF 融合，`RETRIEVER` 三模式切换
 - [x] **知识库检索增强**：结构感知切分（标题层级 / 代码围栏）、PDF-HTML 解析、rerank 两阶段、查询改写
-- [ ] 多跳检索（`kb_agent`）：第一轮结果提取线索 → 第二轮补查
 - [x] 中文分词换 `jieba`（2-gram 会产生 `存的`/`的双` 这类噪声 token；换后 BM25 **Hit@1 81.8%→87.9%、Hit@5 97%→100%、MRR 0.889→0.925**，33 题评测）
 - [ ] 代码执行子智能体（Docker 沙箱）
 - [ ] NL2SQL 子智能体

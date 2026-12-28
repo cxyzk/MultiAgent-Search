@@ -58,4 +58,4 @@ async def delete_document(doc_id: str, svc: KBServiceDep):
 @router.post("/search", response_model=SearchResponse)
 async def search_documents(req: SearchRequest, svc: KBServiceDep):
     """检索调试：不经过 agent，直接看命中排序"""
-    return await svc.search(req.query, req.top_k)
+    return await svc.search(req.query, req.top_k, document=req)

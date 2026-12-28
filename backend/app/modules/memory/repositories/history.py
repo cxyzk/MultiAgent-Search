@@ -4,7 +4,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Message, Session, SessionMemory, Task
+from app.db.models import Message, Session, SessionMemory, Task, TaskTraceEvent
 
 
 class HistoryRepository:
@@ -15,8 +15,16 @@ class HistoryRepository:
     @asynccontextmanager
     async def stream_messages(self, session_id: str, *, newest_first: bool, after: int,
                               through: int | None = None, limit: int | None = None):
+        # 按原任务的执行记录区分有返回、尝试未成功、无记录。历史证据回查不算本轮联网。
+        web_result = (
+            select(func.bool_or(TaskTraceEvent.status == "done"))
+            .where(TaskTraceEvent.task_id == Message.task_id, Message.role == "assistant",
+                   TaskTraceEvent.step.in_(("tavily_search", "fetch_url", "search", "supplement")))
+            .scalar_subquery()
+        )
         stmt = (
-            select(Message.id, Message.role, Message.content, Message.task_id)
+            select(Message.id, Message.role, Message.content, Message.task_id,
+                   web_result.label("web_result"))
             .join(Session, Message.session_id == Session.id)
             .outerjoin(Task, Message.task_id == Task.id)
             .where(

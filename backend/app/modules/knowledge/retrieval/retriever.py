@@ -18,6 +18,14 @@ _STOPWORDS = frozenset("""
 我们 你们 他们 它们 怎么 如何 什么 为什么 可以 需要 应该 一个 一些 这个 那个 这些 那些
 """.split())
 
+# 这些词单独查询仍然有效，但不应仅因为「问题」「解决」就命中无关资料。
+_GENERIC = frozenset("帮 我 请 问 想 一下 帮我 请问 查 查找 查询 相关 问题 解决 方法 处理 情况 到底 资料 文档 有关".split())
+
+
+def query_terms(query: str) -> list[str]:
+    terms = tokenize(query)
+    return [term for term in terms if term not in _GENERIC] or terms
+
 
 def tokenize(text: str) -> list[str]:
     """中英混合分词：
@@ -65,7 +73,7 @@ class BM25Scorer:
     def rank(self, query: str, top_k: int, *, corpus_size: int = 0) -> list[dict]:
         if not self._chunks:
             return []
-        q_terms = tokenize(query)
+        q_terms = query_terms(query)
         n = max(corpus_size, len(self._chunks))
         scored: list[tuple[float, dict]] = []
         for ch in self._chunks:

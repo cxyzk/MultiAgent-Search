@@ -1,59 +1,75 @@
 <template>
-  <Teleport to="body">
-    <div v-if="open" class="dlg-mask" @click.self="$emit('cancel')">
-      <div class="dlg" role="dialog" aria-modal="true">
-        <h3 class="dlg-title">
-          <svg v-if="danger" class="dlg-warn" viewBox="0 0 24 24" width="16" height="16" fill="none"
-               stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 9v4M12 17h.01"/>
-            <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>
-          </svg>
-          {{ title }}
-        </h3>
-        <p v-if="message" class="dlg-msg">{{ message }}</p>
-        <div class="dlg-actions">
-          <button class="btn ghost" @click="$emit('cancel')">取消</button>
-          <button class="btn" :class="danger ? 'danger' : 'primary'" @click="$emit('confirm')">
-            {{ confirmText || '确定' }}
-          </button>
-        </div>
+  <dialog ref="dialog" aria-labelledby="confirm-title" :aria-describedby="message ? 'confirm-message' : undefined"
+          @cancel.prevent="$emit('cancel')" @click.self="$emit('cancel')">
+    <div class="content">
+      <h3 id="confirm-title">{{ title }}</h3>
+      <p v-if="message" id="confirm-message">{{ message }}</p>
+      <div class="dlg-actions">
+        <button type="button" autofocus @click="$emit('cancel')">取消</button>
+        <button type="button" @click="$emit('confirm')">{{ confirmText || '确定' }}</button>
       </div>
     </div>
-  </Teleport>
+  </dialog>
 </template>
 
 <script setup lang="ts">
-import {watch, onUnmounted} from 'vue'
+import {ref, watchPostEffect} from 'vue'
 
 const props = defineProps<{
   open: boolean
   title: string
   message?: string
   confirmText?: string
-  danger?: boolean
 }>()
-const emit = defineEmits<{ confirm: []; cancel: [] }>()
+defineEmits<{ confirm: []; cancel: [] }>()
 
-function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') emit('cancel')
-}
-
-watch(() => props.open, (v) => {
-  if (v) document.addEventListener('keydown', onKey)
-  else document.removeEventListener('keydown', onKey)
+const dialog = ref<HTMLDialogElement | null>(null)
+watchPostEffect(() => {
+  if (props.open) dialog.value?.showModal()
+  else dialog.value?.close()
 })
-onUnmounted(() => document.removeEventListener('keydown', onKey))
 </script>
 
 <style scoped>
-.dlg-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+dialog {
+  width: 600px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 0;
+  border-radius: 32px;
+  background: var(--bg-raised);
+  color: var(--text-1);
+  box-shadow: 0 6px 22px var(--shadow-color-2);
+  overscroll-behavior: contain;
 }
-
-.dlg-warn {
-  flex-shrink: 0;
-  color: var(--danger-hover);
+dialog::backdrop {
+  background: color-mix(in srgb, var(--mask) 76%, transparent);
+}
+.content { padding: 24px 24px 16px; }
+h3 { margin: 0; font-size: 20px; font-weight: 500; line-height: 28px; }
+p { margin: 18px 0 0; font-size: 15px; line-height: 24px; white-space: pre-line; overflow-wrap: anywhere; }
+.dlg-actions { margin: 18px -8px 0 0; }
+button {
+  padding: 0 12px;
+  min-height: 36px;
+  border: 0;
+  border-radius: 99px;
+  background: color-mix(in srgb, currentColor 6%, var(--bg-raised));
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+button:focus-visible { outline: 2px solid var(--text-2); outline-offset: 2px; }
+@media (hover: hover) {
+  button:hover { background: color-mix(in srgb, currentColor 12%, var(--bg-raised)); }
+}
+button:active { background: color-mix(in srgb, currentColor 18%, var(--bg-raised)); }
+@media (max-width: 540px) {
+  dialog { border-radius: 26px; }
+  .content { padding: 21px 20px 14px; }
+  h3 { font-size: 18px; }
+  button { min-height: 44px; padding-inline: 16px; }
 }
 </style>

@@ -12,6 +12,7 @@ from .chunker import split_text
 from .extract import extract_text
 from .indexing import IndexService, InvalidDocument
 from .retrieval.factory import get_retriever
+from .schemas import DocumentFilter
 
 
 class KBService:
@@ -62,8 +63,8 @@ class KBService:
     async def delete_document(self, document_id: str) -> None:
         await self.index.delete(document_id)
 
-    async def search(self, query: str, top_k: int) -> dict:
-        hits = await get_retriever().search(query, top_k)
+    async def search(self, query: str, top_k: int, *, document: DocumentFilter | None = None) -> dict:
+        hits = await get_retriever(document=document).search(query, top_k)
         return {"query": query, "hits": hits}
 
 
