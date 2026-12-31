@@ -18,12 +18,19 @@
         </span>
       </span>
       <span class="trace-meta">
-        <span v-if="node.status === 'running'" class="spinner" :aria-label="t('trace.status.running')"/>
-        <TraceIcon v-else :name="failed ? 'error' : 'check'" class="state-icon"/>
+        <span class="state-slot">
+          <span class="spinner" :class="{hide: node.status !== 'running'}"
+                :aria-label="node.status === 'running' ? t('trace.status.running') : undefined"/>
+          <TraceIcon :name="failed ? 'error' : 'check'" class="state-icon" :class="{show: node.status !== 'running'}"/>
+        </span>
         <span v-if="node.event.duration_ms != null" class="trace-duration">{{ durationLabel(node.event.duration_ms) }}</span>
       </span>
     </button>
-    <pre v-if="opened && canExpand" class="trace-raw">{{ rawText }}</pre>
+    <Transition name="trace-detail">
+      <div v-if="opened && canExpand" class="trace-detail">
+        <pre class="trace-raw">{{ rawText }}</pre>
+      </div>
+    </Transition>
     <div v-if="childGroups.length" class="trace-children">
       <div v-for="group in childGroups" :key="group.key" class="trace-group" :class="{parallel: group.parallel}">
         <p v-if="group.parallel" class="parallel-label">{{ t('trace.parallel') }}</p>
@@ -155,12 +162,52 @@ const rawText = computed(() => {
   text-align: right;
 }
 
+.state-slot {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.spinner,
+.state-icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
 .spinner {
   width: 12px;
   height: 12px;
   border: 1.5px solid var(--trace-line);
   border-top-color: var(--trace-running);
   border-radius: 50%;
+}
+
+.state-icon {
+  opacity: 0;
+  transform: scale(0.72);
+}
+
+.state-icon.show {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.spinner.hide {
+  animation: none;
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+.trace-detail {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.trace-detail .trace-raw {
+  min-height: 0;
+  overflow: auto;
 }
 
 .status-error .state-icon,
@@ -219,11 +266,27 @@ const rawText = computed(() => {
 
 @media (prefers-reduced-motion: no-preference) {
   .spinner {
-    animation: spin 0.7s linear infinite;
+    animation: spin 0.75s linear infinite;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+
+  .state-icon {
+    transition: opacity 0.18s ease, transform 0.18s ease;
   }
 
   .trace-node {
     animation: appear 0.18s ease-out;
+  }
+
+  .trace-detail-enter-active,
+  .trace-detail-leave-active {
+    transition: grid-template-rows 0.18s ease-out, opacity 0.16s ease-out;
+  }
+
+  .trace-detail-enter-from,
+  .trace-detail-leave-to {
+    grid-template-rows: 0fr;
+    opacity: 0;
   }
 
   @keyframes spin {
@@ -231,7 +294,23 @@ const rawText = computed(() => {
   }
 
   @keyframes appear {
-    from { opacity: 0; transform: translateY(3px); }
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .state-icon,
+  .trace-detail-enter-active,
+  .trace-detail-leave-active {
+    transition: none;
+    animation: none;
+  }
+
+  .state-icon,
+  .spinner.hide {
+    transform: none;
   }
 }
 </style>

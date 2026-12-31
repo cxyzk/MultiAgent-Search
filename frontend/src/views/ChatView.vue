@@ -792,7 +792,7 @@ function handleEvent(msg: ServerEvent): void {
     lastFinishedTask = msg.task_id
     activeTask.value = ''
     stopping.value = false
-    const status = msg.type === 'result' ? 'done' : msg.type === 'stopped' ? 'interrupted' : 'error'
+    const status: TaskStatus = msg.type === 'result' ? 'done' : msg.type === 'stopped' ? 'interrupted' : 'error'
     loadTrace(msg.task_id, status)
   }
   switch (msg.type) {
@@ -831,9 +831,11 @@ function handleEvent(msg: ServerEvent): void {
       flushStreamUpdate()
       const usage = msg.type === 'result' ? msg.usage : undefined
       messages.value.push({
-        id: draftId.value--,
+        id: draftId.value,
         kind: 'assistant',
         taskId: msg.task_id,
+        taskStatus: msg.type === 'stopped' ? 'interrupted' : 'done',
+        hasTrace: Boolean(taskTraces.get(msg.task_id)?.events.size) || Boolean(reasoningText.value),
         text: msg.content,
         citations: pendingCitations.length ? pendingCitations : undefined,
         usage,
@@ -843,6 +845,7 @@ function handleEvent(msg: ServerEvent): void {
             ? Math.max(1, Math.round(usage.thinking_ms / 1000))
             : undefined,
       })
+      draftId.value--
       pendingCitations = []
       reasoningText.value = ''
       streamingText.value = ''
@@ -854,10 +857,12 @@ function handleEvent(msg: ServerEvent): void {
       notice.value = ''
       flushStreamUpdate()
       messages.value.push({
-        id: draftId.value--, kind: 'error', text: msg.error,
+        id: draftId.value, kind: 'error', text: msg.error,
         taskId: msg.task_id, taskStatus: msg.error === '任务已中断' ? 'interrupted' : 'error',
+        hasTrace: Boolean(taskTraces.get(msg.task_id)?.events.size) || Boolean(reasoningText.value),
         reasoning: reasoningText.value || undefined,
       })
+      draftId.value--
       pendingCitations = []
       reasoningText.value = ''
       streamingText.value = ''

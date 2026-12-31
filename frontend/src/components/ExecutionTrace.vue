@@ -4,31 +4,37 @@
             :aria-label="t('trace.viewSummary', { title: headerTitle })" @click="toggle">
       <span v-if="isRunning" class="live-dot" aria-hidden="true"/>
       <TraceIcon v-else :name="failed ? 'error' : 'check'"/>
-      <span class="trace-title" role="status">{{ headerTitle }}</span>
+      <span class="trace-title-slot" role="status">
+        <span class="trace-title" :class="{shimmer: isRunning, leaving: titleLeaving}">{{ shownTitle }}</span>
+      </span>
       <TraceIcon name="chevron" class="chevron" :class="{open}"/>
     </button>
 
-    <div v-if="open" class="trace-panel">
-      <p v-if="trace?.requests && !rows.length" class="trace-note" role="status">{{ t('trace.loading') }}</p>
-      <p v-else-if="trace?.failed" class="trace-note" role="alert">
-        {{ t('trace.loadFailed') }}
-        <button type="button" class="text-btn" @click="load">{{ t('common.retry') }}</button>
-      </p>
-      <p v-else-if="!rows.length && !msg.reasoning" class="trace-note" role="status">
-        {{ isRunning ? headerTitle : t('trace.empty') }}
-      </p>
+    <div class="trace-fold" :class="{open}" :inert="!open">
+      <div class="trace-clip">
+      <div class="trace-panel">
+        <p v-if="trace?.requests && !rows.length" class="trace-note" role="status">{{ t('trace.loading') }}</p>
+        <p v-else-if="trace?.failed" class="trace-note" role="alert">
+          {{ t('trace.loadFailed') }}
+          <button type="button" class="text-btn" @click="load">{{ t('common.retry') }}</button>
+        </p>
+        <p v-else-if="!rows.length && !msg.reasoning" class="trace-note" role="status">
+          {{ isRunning ? headerTitle : t('trace.empty') }}
+        </p>
 
-      <div v-if="rootGroups.length" class="trace-steps">
-        <div v-for="group in rootGroups" :key="group.key" class="trace-group" :class="{parallel: group.parallel}">
-          <p v-if="group.parallel" class="parallel-label">{{ t('trace.parallel') }}</p>
-          <TraceBranch v-for="node in group.nodes" :key="node.event.step_id"
-                       :node="node" :starts="bounds.starts" :ends="bounds.ends"
-                       :expanded="expanded" @toggle="toggleStep"/>
+        <div v-if="rootGroups.length" class="trace-steps">
+          <div v-for="group in rootGroups" :key="group.key" class="trace-group" :class="{parallel: group.parallel}">
+            <p v-if="group.parallel" class="parallel-label">{{ t('trace.parallel') }}</p>
+            <TraceBranch v-for="node in group.nodes" :key="node.event.step_id"
+                         :node="node" :starts="bounds.starts" :ends="bounds.ends"
+                         :expanded="expanded" @toggle="toggleStep"/>
+          </div>
+        </div>
+
+        <div v-if="reasoningText" class="reasoning-wrap">
+          <slot :text="reasoningText"/>
         </div>
       </div>
-
-      <div v-if="reasoningText" class="reasoning-wrap">
-        <slot :text="reasoningText"/>
       </div>
     </div>
   </div>
@@ -51,6 +57,9 @@ const emit = defineEmits<{load: [taskId: string]; resizeThinking: []}>()
 const open = ref(false)
 const userToggled = ref(false)
 const expanded = ref(new Set<string>())
+const shownTitle = ref('')
+const titleLeaving = ref(false)
+let titleTimer: number | undefined
 
 const rows = computed(() => props.trace
   ? mergeRows(props.trace.events.values(), props.trace.status === 'running' || Boolean(props.msg.streaming))
@@ -116,6 +125,25 @@ function toggle() {
   emit('resizeThinking')
 }
 
+function reduceMotion() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+watch(headerTitle, (next) => {
+  if (!shownTitle.value || next === shownTitle.value || reduceMotion()) {
+    shownTitle.value = next
+    titleLeaving.value = false
+    window.clearTimeout(titleTimer)
+    return
+  }
+  titleLeaving.value = true
+  window.clearTimeout(titleTimer)
+  titleTimer = window.setTimeout(() => {
+    shownTitle.value = headerTitle.value
+    titleLeaving.value = false
+  }, 140)
+}, {immediate: true})
+
 function toggleStep(stepId: string) {
   const next = new Set(expanded.value)
   if (next.has(stepId)) next.delete(stepId)
@@ -164,15 +192,33 @@ watch(() => props.msg.hasTrace, has => {
   border-radius: 6px;
 }
 
+.trace-title-slot {
+  position: relative;
+  display: inline-grid;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .trace-title {
+  grid-area: 1 / 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.trace-title.shimmer {
+  color: var(--trace-muted);
+}
+
+.trace-title.leaving {
+  opacity: 0.28;
+  transform: translateY(-3px);
+}
+
 .chevron {
   flex: none;
-  transition: transform 0.16s ease;
+  transition: transform 0.18s ease;
 }
 
 .chevron.open {
@@ -180,16 +226,34 @@ watch(() => props.msg.hasTrace, has => {
 }
 
 .live-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
+  flex: none;
   border-radius: 50%;
   background: var(--trace-running);
-  box-shadow: 0 0 0 0 var(--accent-ring);
+}
+
+.trace-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+}
+
+.trace-fold.open {
+  grid-template-rows: 1fr;
+}
+
+.trace-clip {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.trace-fold.open .trace-clip {
+  opacity: 1;
 }
 
 .trace-panel {
-  margin-top: 6px;
-  padding: 8px 0 2px;
+  padding: 14px 0 2px;
   border-top: 1px solid var(--trace-line);
 }
 
@@ -237,12 +301,46 @@ watch(() => props.msg.hasTrace, has => {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .live-dot {
-    animation: pulse 1.4s ease-out infinite;
+  .trace-title.shimmer {
+    background-image: linear-gradient(
+      90deg,
+      var(--trace-muted) 0%,
+      var(--trace-muted) 36%,
+      var(--text-1) 50%,
+      var(--trace-muted) 64%,
+      var(--trace-muted) 100%
+    );
+    background-size: 220% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+    animation: shimmer 1.8s linear infinite;
   }
 
-  @keyframes pulse {
-    50% { box-shadow: 0 0 0 6px var(--accent-ring); }
+  .trace-title {
+    transition: opacity 0.14s ease, transform 0.14s ease;
+  }
+
+  .trace-fold {
+    transition: grid-template-rows 0.28s ease-in-out;
+  }
+
+  .trace-clip {
+    transition: opacity 0.24s ease-in-out;
+  }
+
+  @keyframes shimmer {
+    from { background-position: 100% 0; }
+    to { background-position: -100% 0; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron,
+  .trace-title,
+  .trace-fold,
+  .trace-clip {
+    transition: none;
   }
 }
 </style>
