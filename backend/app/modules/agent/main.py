@@ -80,6 +80,7 @@ async def run_main_agent(query: str, on_progress=None, history: list[dict] | Non
             "当前会话还没有问答时，依据随后提供的上次会话摘要继续。"
             "当前会话和上次会话都不能确定方向时，再简短询问用户想继续哪部分。"
             "账号记忆不能单独作为续聊主题。"
+            "若本轮没有实际调用工具，不要声称已经搜索或查过资料。"
         )
     tools.extend([TAVILY_TOOL_SCHEMA, SEARCH_AGENT_SCHEMA, FETCH_URL_TOOL_SCHEMA])
     tool_map.update(tavily_search=tavily_search, search_agent=run_search_agent, fetch_url=fetch_url)

@@ -235,8 +235,17 @@ class AgentContext:
                     tools = self.tools
                 if has_results and not tools and final_messages is None:
                     final_messages, links = final_request(messages)
+                request_messages = final_messages or messages
+                system_content = request_messages[0].get("content")
+                if not tools and isinstance(system_content, str):
+                    # 预算用尽或收束作答时不再下发工具，必须明确告诉模型，避免它声称已经搜索。
+                    request_messages = [
+                        {**request_messages[0], "content": system_content
+                         + "\n本轮没有可用工具。直接根据已有对话和资料作答，不要声称已经搜索，也不要编造工具结果。"},
+                        *request_messages[1:],
+                    ]
                 content, calls, msg = await _call_model(
-                    final_messages or messages, tools, tokens, agent_name=self.agent_name,
+                    request_messages, tools, tokens, agent_name=self.agent_name,
                     deep_think=self.deep_think, on_reasoning=reasoning, timeout=timeout,
                 )
             if reasoning:
@@ -267,7 +276,7 @@ class AgentContext:
                     system, question = final_messages
                     hint = "\n直接用几句话说明能确认的事实和仍缺少的证据。"
                     final_messages = [{**system, "content": system["content"] + hint}, question]
-            else:
+            elif tools:
                 instruction = "\n若需工具，只能通过提供的原生工具接口调用，否则直接回答。正文禁止输出调用标记或参数。"
                 messages = [{**messages[0], "content": messages[0]["content"] + instruction}, *messages[1:]]
 
