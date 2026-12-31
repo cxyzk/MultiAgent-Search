@@ -76,6 +76,8 @@
     --trace-code-border: var(--border);
     --trace-chip-bg:     var(--bg-hover);
     --trace-chip-fg:     var(--text-2);
+    --trace-favicon-bg:  #fff;
+    --trace-favicon-ring: var(--border-subtle);
 
     /* 结构 */
     --mask:            rgba(17, 24, 39, 0.45);
@@ -131,6 +133,8 @@ html[data-theme="dark"] {
     --danger-wash-weak: #382323;
     --success: #54da8c;
     --success-text: #72db9f;
+    --trace-favicon-bg: #3f3f42;
+    --trace-favicon-ring: #555558;
     --mask: rgb(0 0 0 / 60%);
     --scroll-thumb: rgb(255 255 255 / 20%);
     --toast-bg: #ececec;

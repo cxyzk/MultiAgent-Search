@@ -12,7 +12,7 @@
           <span v-if="summaryText">{{ summaryText }}</span>
           <span v-for="source in sources.slice(0, 5)" :key="source.url" class="source-chip"
                 :title="source.title || source.url">
-            <img class="favicon" :src="favicon(source.url)" alt="" @error="hideFavicon">
+            <FaviconMark :url="source.url"/>
             {{ hostnameOf(source.url) }}
           </span>
         </span>
@@ -37,6 +37,7 @@
 
 <script setup lang="ts">
 import {computed} from 'vue'
+import FaviconMark from './FaviconMark.vue'
 import TraceIcon from './TraceIcon.vue'
 import {t} from '../i18n'
 import {
@@ -64,13 +65,6 @@ const rawText = computed(() => {
   return parts.join('\n\n')
 })
 
-function favicon(url: string) {
-  return `https://icons.duckduckgo.com/ip3/${hostnameOf(url)}.ico`
-}
-
-function hideFavicon(event: Event) {
-  (event.target as HTMLImageElement).style.display = 'none'
-}
 </script>
 
 <style scoped>
@@ -145,12 +139,6 @@ function hideFavicon(event: Event) {
   white-space: nowrap;
 }
 
-.favicon {
-  width: 12px;
-  height: 12px;
-  border-radius: 2px;
-}
-
 .trace-meta {
   display: inline-flex;
   align-items: center;
@@ -176,9 +164,7 @@ function hideFavicon(event: Event) {
 }
 
 .status-error .state-icon,
-.status-timeout .state-icon,
-.status-error .trace-result,
-.status-timeout .trace-result {
+.status-timeout .state-icon {
   color: var(--trace-error);
 }
 
