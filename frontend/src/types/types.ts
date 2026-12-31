@@ -59,6 +59,11 @@ export interface TraceEvent {
   status: TraceStatus
   duration_ms?: number | null
   count?: number | null
+  detail?: string | null
+  args?: string | null
+  output?: string | null
+  sources?: {title?: string; url: string; domain?: string}[] | null
+  error?: string | null
 }
 
 export interface TaskTrace {

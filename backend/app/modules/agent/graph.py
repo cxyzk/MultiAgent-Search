@@ -14,7 +14,7 @@ from app.core.usage import run_recorded
 from app.modules.memory.utils.context import HistoryLoader
 from .final_answer import context_full, fallback_answer, final_request
 from .utils.tool_markup import TextStream, ToolMarkupError, clean_tool_text, parse_tool_text
-from .utils.trace import trace_step
+from .utils.trace import attach_result, detail_from_args, trace_step
 
 logger = logging.getLogger(__name__)
 
@@ -31,15 +31,31 @@ async def execute_tool(tool_call, ctx: "AgentContext") -> str:
     """执行工具并返回可被模型读取的结果。"""
     func_name = tool_call["function"]["name"]
     func = ctx.tool_map.get(func_name)
-    async with trace_step(ctx.agent_name, func_name if func else "unknown_tool") as step:
+    raw_args = tool_call["function"]["arguments"]
+    try:
+        parsed_args = json.loads(raw_args)
+    except json.JSONDecodeError:
+        parsed_args = None
+    step_name = func_name if func else "unknown_tool"
+    async with trace_step(
+        ctx.agent_name, step_name,
+        detail=detail_from_args(step_name, parsed_args),
+        args=parsed_args if parsed_args is not None else raw_args,
+    ) as step:
         try:
             if not ctx.budget.take_tool_call():
                 step.status = "error"
+                step.error = "工具调用预算已用完"
                 return json.dumps({"error": "工具调用预算已用完"}, ensure_ascii=False)
             if func is None:
                 step.status = "error"
+                step.error = f"未知工具：{func_name}"
                 return json.dumps({"error": f"未知工具：{func_name}"}, ensure_ascii=False)
-            args = json.loads(tool_call["function"]["arguments"])
+            if not isinstance(parsed_args, dict):
+                step.status = "error"
+                step.error = "工具参数无法解析"
+                return json.dumps({"error": "工具参数无法解析"}, ensure_ascii=False)
+            args = parsed_args
             if func_name in ctx.delegating_tools:
                 async def child_progress(payload: dict) -> None:
                     await ctx.on_progress({key: value for key, value in payload.items() if key != "args"})
@@ -61,6 +77,9 @@ async def execute_tool(tool_call, ctx: "AgentContext") -> str:
                     step.count = len(items)
                     if not items and step.status == "done":
                         step.status = "empty"
+                attach_result(step, result)
+            elif isinstance(result, str):
+                attach_result(step, result)
             return json.dumps(result, ensure_ascii=False)
         except TimeoutError:
             step.status = "timeout"
@@ -76,6 +95,8 @@ async def execute_tool(tool_call, ctx: "AgentContext") -> str:
             step.status = "error"
             logger.warning("工具 %s 执行失败", func_name, exc_info=True)
             error = f"工具 {func_name} 执行失败"
+        step.error = error
+        step.output = error
         return json.dumps({"error": error}, ensure_ascii=False)
 
 

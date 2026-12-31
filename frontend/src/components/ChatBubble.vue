@@ -772,11 +772,11 @@ const answerSegments = computed(() => parseAnswerSegments(answerText.value))
 
 /* ===== 移动端 ===== */
 @media (max-width: 768px) {
-  .thinking-toggle ~ .bubble-assistant {
+  .trace ~ .bubble-assistant {
     padding-top: 0;
   }
 
-  .thinking-toggle ~ .bubble-assistant :deep(> :first-child) {
+  .trace ~ .bubble-assistant :deep(> :first-child) {
     margin-top: 0;
   }
 
