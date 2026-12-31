@@ -1,530 +1,346 @@
 <template>
-  <button v-if="(msg.streaming && !msg.text) || hasSummary" type="button" class="thinking-toggle"
-          :aria-haspopup="mobile ? 'dialog' : undefined" :aria-expanded="mobile ? undefined : open"
-          :aria-label="t('trace.viewSummary', { title })" @click="toggle">
-    <TraceIcon :name="activeStep?.step ?? 'clock'"/>
-    <span role="status">{{ title }}</span>
-    <TraceIcon name="arrow" class="arrow"/>
-  </button>
-  <component v-if="open" :is="mobile ? 'dialog' : 'div'" ref="panel" :autofocus="mobile || undefined"
-             :class="{'inline-thinking': !mobile}" :aria-label="t('trace.summaryAria')"
-             @click.self="closeDialog" @close="open = false">
-    <section :class="mobile ? 'sheet' : 'inline-sheet'" @click.capture="closeForPreview">
-      <header v-if="mobile" @pointerdown="startSwipe" @pointerup="endSwipe" @pointercancel="swipeY = undefined">
-        <button type="button" :aria-label="t('trace.closeSummary')" @click="closeDialog()">
-          <TraceIcon name="close"/>
-        </button>
-        <h2>{{ t('trace.summaryTitle') }}</h2>
-      </header>
-      <button v-if="!mobile && (overflows || expanded)" class="expand" type="button"
-              :aria-expanded="expanded" @click="toggleHeight">
-        {{ expanded ? t('trace.restoreScroll') : t('trace.expandAll') }}
-      </button>
-      <div ref="body" :class="mobile ? 'sheet-body' : ['inline-body', {expanded}]">
-        <div ref="content" class="thought-flow">
-          <template v-for="group in groups" :key="group.end">
-            <slot v-if="group.text.trim()" :text="group.text"/>
-            <ol v-if="group.rows.length" class="trace-steps">
-              <li v-for="{event, depth, status} in group.rows" :key="event.step_id"
-                  :class="['status-' + status, {substep: depth > 0}]">
-                <TraceIcon :name="event.step"/>
-                <div class="step-label">
-                  <span>{{ label(event.step) }}</span>
-                  <small v-if="event.count != null">
-                    {{ event.count }} {{ event.step === 'kb_search' ? t('trace.hits') : t('trace.sources') }}
-                  </small>
-                </div>
-                <small class="step-status">{{ statusLabel(status) }}</small>
-                <small v-if="event.duration_ms != null">{{ duration(event.duration_ms) }}</small>
-              </li>
-            </ol>
-          </template>
-          <p v-if="trace?.requests && !rows.length" role="status">{{ t('trace.loading') }}</p>
-          <p v-else-if="trace?.failed" role="alert">
-            {{ t('trace.loadFailed') }} <button type="button" @click="load">{{ t('common.retry') }}</button>
-          </p>
-          <p v-else-if="!rows.length && !msg.reasoning" role="status">
-            {{ msg.streaming ? title : t('trace.empty') }}
-          </p>
+  <div v-if="visible" class="trace" :class="{running: isRunning, open}">
+    <button type="button" class="trace-toggle" :aria-expanded="open"
+            :aria-label="t('trace.viewSummary', { title: headerTitle })" @click="toggle">
+      <span v-if="isRunning" class="live-dot" aria-hidden="true"/>
+      <TraceIcon v-else :name="failed ? 'error' : 'check'"/>
+      <span class="trace-title-slot" role="status">
+        <span class="trace-title" :class="{shimmer: isRunning, leaving: titleLeaving}">{{ shownTitle }}</span>
+      </span>
+      <TraceIcon name="chevron" class="chevron" :class="{open}"/>
+    </button>
+
+    <div class="trace-fold" :class="{open}" :inert="!open">
+      <div class="trace-clip">
+      <div class="trace-panel">
+        <p v-if="trace?.requests && !rows.length" class="trace-note" role="status">{{ t('trace.loading') }}</p>
+        <p v-else-if="trace?.failed" class="trace-note" role="alert">
+          {{ t('trace.loadFailed') }}
+          <button type="button" class="text-btn" @click="load">{{ t('common.retry') }}</button>
+        </p>
+        <p v-else-if="!rows.length && !msg.reasoning" class="trace-note" role="status">
+          {{ isRunning ? headerTitle : t('trace.empty') }}
+        </p>
+
+        <div v-if="rootGroups.length" class="trace-steps">
+          <div v-for="group in rootGroups" :key="group.key" class="trace-group" :class="{parallel: group.parallel}">
+            <p v-if="group.parallel" class="parallel-label">{{ t('trace.parallel') }}</p>
+            <TraceBranch v-for="node in group.nodes" :key="node.event.step_id"
+                         :node="node" :starts="bounds.starts" :ends="bounds.ends"
+                         :expanded="expanded" @toggle="toggleStep"/>
+          </div>
+        </div>
+
+        <div v-if="reasoningText" class="reasoning-wrap">
+          <slot :text="reasoningText"/>
         </div>
       </div>
-    </section>
-  </component>
+      </div>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
-import type {ChatMessage, TraceEvent, TraceStatus} from '../types/types'
+import type {ChatMessage, TraceEvent} from '../types/types'
 import type {TraceState} from '../composables/useTaskTrace'
 import TraceIcon from './TraceIcon.vue'
-import {t, type MessageKey} from '../i18n'
+import TraceBranch from './TraceBranch.vue'
+import {t} from '../i18n'
+import {
+  buildTree, groupSiblings, liveTitle, mergeRows, stepBounds, summarizeTrace,
+} from '../utils/traceView'
 
 const props = defineProps<{msg: ChatMessage; trace?: TraceState; mobile: boolean}>()
 const emit = defineEmits<{load: [taskId: string]; resizeThinking: []}>()
-const panel = ref<HTMLElement>()
-const body = ref<HTMLElement>()
-const content = ref<HTMLElement>()
-const expanded = ref(false)
-const overflows = ref(false)
-const open = ref(false)
-const hasSummary = computed(() => props.msg.reasoning || props.msg.hasTrace || props.trace?.events.size)
 
-function closeForPreview(event: MouseEvent) {
-  if ((event.target as Element).closest('button.code-run')) closeDialog()
-}
+const open = ref(false)
+const userToggled = ref(false)
+const expanded = ref(new Set<string>())
+const shownTitle = ref('')
+const titleLeaving = ref(false)
+let titleTimer: number | undefined
+
+const rows = computed(() => props.trace
+  ? mergeRows(props.trace.events.values(), props.trace.status === 'running' || Boolean(props.msg.streaming))
+  : [])
+const bounds = computed(() => stepBounds(props.trace?.events.values() ?? []))
+const tree = computed(() => buildTree(rows.value))
+const rootGroups = computed(() => groupSiblings(tree.value, bounds.value.starts, bounds.value.ends))
+const reasoningText = computed(() => props.msg.reasoning ?? '')
+const isRunning = computed(() => Boolean(props.msg.streaming) || props.trace?.status === 'running'
+  || props.msg.taskStatus === 'running')
+const failed = computed(() => {
+  const status = props.msg.taskStatus ?? props.trace?.status
+  return props.msg.kind === 'error' || status === 'error' || rows.value.some(row =>
+    row.status === 'error' || row.status === 'timeout')
+})
+const visible = computed(() =>
+  isRunning.value || Boolean(props.msg.reasoning) || Boolean(props.msg.hasTrace) || rows.value.length > 0)
+
+const activeStep = computed(() => isRunning.value
+  ? rows.value.reduce<TraceEvent | undefined>((latest, row) =>
+      row.status === 'running' && (!latest || row.event.seq > latest.seq) ? row.event : latest, undefined)
+  : undefined)
+
+const totalDuration = computed(() => {
+  const values = rows.value.filter(row => row.depth === 0 && row.event.duration_ms != null)
+    .map(row => row.event.duration_ms!)
+  return values.length ? values.reduce((sum, n) => sum + n, 0) : null
+})
+
+const summary = computed(() => {
+  const stats = summarizeTrace(rows.value, props.msg.reasoningSeconds
+    ? props.msg.reasoningSeconds * 1000 : totalDuration.value)
+  const seconds = stats.durationMs != null ? Math.max(1, Math.round(stats.durationMs / 1000)) : props.msg.reasoningSeconds
+  return {steps: stats.steps, agents: stats.agents, seconds}
+})
+
+const summaryParts = computed(() => ({
+  steps: summary.value.steps || 0,
+  agents: summary.value.agents || 1,
+  time: summary.value.seconds ? t('trace.duration.compactS', {n: summary.value.seconds}) : t('trace.summary.noTime'),
+}))
+
+const headerTitle = computed(() => {
+  if (isRunning.value) {
+    return liveTitle(activeStep.value, rows.value.length ? t('trace.title.preparing') : t('trace.title.thinking'))
+  }
+  const status = props.msg.taskStatus ?? props.trace?.status
+  if (props.msg.stopped || status === 'interrupted') {
+    return t('trace.summary.interrupted', summaryParts.value)
+  }
+  if (failed.value) return t('trace.summary.failed', summaryParts.value)
+  return t('trace.summary.done', summaryParts.value)
+})
 
 function load() {
   if (props.msg.taskId) emit('load', props.msg.taskId)
 }
 
-function closeDialog() {
-  if (panel.value instanceof HTMLDialogElement) panel.value.close()
-}
-
-let stickToBottom = true
-
 function toggle() {
-  if (!open.value && (props.msg.hasTrace || props.trace?.failed)) load()
-  expanded.value = false
-  stickToBottom = true
+  if (!open.value && (props.msg.hasTrace || props.trace?.failed || rows.value.length)) load()
+  userToggled.value = true
   open.value = !open.value
-  if (!props.mobile) emit('resizeThinking')
-}
-
-function toggleHeight() {
-  expanded.value = !expanded.value
-  if (!expanded.value) stickToBottom = true
   emit('resizeThinking')
 }
 
-watch(panel, el => {
-  if (el instanceof HTMLDialogElement) el.showModal()
-}, {flush: 'post'})
+function reduceMotion() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
 
-watch([body, content], ([viewport, flow], _, cleanup) => {
-  if (!viewport || !flow) return
-  const onScroll = () => {
-    stickToBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 24
+watch(headerTitle, (next) => {
+  if (!shownTitle.value || next === shownTitle.value || reduceMotion()) {
+    shownTitle.value = next
+    titleLeaving.value = false
+    window.clearTimeout(titleTimer)
+    return
   }
-  const syncOverflowAndScroll = () => {
-    if (!props.mobile) {
-      overflows.value = viewport.scrollHeight > viewport.clientHeight + 1
-    }
-    if (props.msg.streaming && stickToBottom && !expanded.value) {
-      viewport.scrollTop = viewport.scrollHeight
-    }
+  titleLeaving.value = true
+  window.clearTimeout(titleTimer)
+  titleTimer = window.setTimeout(() => {
+    shownTitle.value = headerTitle.value
+    titleLeaving.value = false
+  }, 140)
+}, {immediate: true})
+
+function toggleStep(stepId: string) {
+  const next = new Set(expanded.value)
+  if (next.has(stepId)) next.delete(stepId)
+  else next.add(stepId)
+  expanded.value = next
+}
+
+watch(() => [props.msg.taskId, isRunning.value, props.msg.hasTrace] as const, ([taskId, running], previous) => {
+  if (!previous || previous[0] !== taskId) {
+    userToggled.value = false
+    expanded.value = new Set()
   }
-  viewport.addEventListener('scroll', onScroll, {passive: true})
-  const observer = new ResizeObserver(syncOverflowAndScroll)
-  observer.observe(viewport)
-  observer.observe(flow)
-  syncOverflowAndScroll()
-  cleanup(() => {
-    viewport.removeEventListener('scroll', onScroll)
-    observer.disconnect()
-  })
-}, {flush: 'post'})
-
-let swipeY: number | undefined
-function startSwipe(event: PointerEvent) {
-  if (event.pointerType !== 'touch' || (event.target as Element).closest('button')) return
-  swipeY = event.clientY
-  const header = event.currentTarget as HTMLElement
-  header.setPointerCapture(event.pointerId)
-}
-function endSwipe(event: PointerEvent) {
-  if (swipeY != null && event.clientY - swipeY > 55) closeDialog()
-  swipeY = undefined
-}
-
-const stepKeys: Record<string, MessageKey> = {
-  tavily_search: 'trace.step.tavily_search',
-  search_agent: 'trace.step.search_agent',
-  weather_agent: 'trace.step.weather_agent',
-  get_weather: 'trace.step.get_weather',
-  kb_search: 'trace.step.kb_search',
-  fetch_url: 'trace.step.fetch_url',
-  session_summary: 'trace.step.session_summary',
-  manage_memory: 'trace.step.manage_memory',
-  recall_research: 'trace.step.recall_research',
-  recall_evidence: 'trace.step.recall_evidence',
-  load_skill: 'trace.step.load_skill',
-  plan: 'trace.step.plan',
-  search: 'trace.step.search',
-  supplement: 'trace.step.supplement',
-  assess: 'trace.step.assess',
-}
-
-const statusKeys: Record<TraceStatus, MessageKey> = {
-  running: 'trace.status.running',
-  done: 'trace.status.done',
-  partial: 'trace.status.partial',
-  empty: 'trace.status.empty',
-  error: 'trace.status.error',
-  timeout: 'trace.status.timeout',
-  interrupted: 'trace.status.interrupted',
-}
-
-function label(step: string): string {
-  return Object.prototype.hasOwnProperty.call(stepKeys, step) ? t(stepKeys[step]!) : t('trace.step.default')
-}
-
-function statusLabel(status: TraceStatus): string {
-  return t(statusKeys[status])
-}
-
-function duration(ms: number): string {
-  return ms < 1000 ? t('trace.duration.ms', { n: ms }) : t('trace.duration.s', { n: (ms / 1000).toFixed(1) })
-}
-
-const rows = computed(() => {
-  if (!props.trace) return []
-  const latest = new Map<string, TraceEvent>()
-  for (const event of [...props.trace.events.values()].sort((a, b) => a.seq - b.seq)) {
-    // 结束事件只更新状态，步骤仍放在调用开始的位置。
-    const start = latest.get(event.step_id)
-    latest.set(event.step_id, start ? {...event, reasoning_offset: start.reasoning_offset} : event)
+  if (running) {
+    open.value = true
+    if (taskId && (props.msg.hasTrace || props.trace?.failed)) load()
+    return
   }
+  if (!userToggled.value) open.value = false
+}, {immediate: true})
 
-  const children = new Map<string | null, TraceEvent[]>()
-  for (const event of latest.values()) {
-    const parent = event.parent_step_id && latest.has(event.parent_step_id)
-      ? event.parent_step_id : null
-    const siblings = children.get(parent) ?? []
-    siblings.push(event)
-    children.set(parent, siblings)
-  }
-  const result: {event: TraceEvent; depth: number; status: TraceStatus}[] = []
-  function append(parent: string | null, depth: number, parentRunning: boolean) {
-    for (const event of children.get(parent) ?? []) {
-      const status = event.status === 'running' && !parentRunning ? 'interrupted' : event.status
-      result.push({event, depth, status})
-      append(event.step_id, depth + 1, status === 'running')
-    }
-  }
-  append(null, 0, props.trace.status === 'running')
-  return result
-})
-
-// 同一个位置的并行调用共用一段文字。旧记录缺少位置时保留在全文之后。
-const groups = computed(() => {
-  const text = props.msg.reasoning ?? ''
-  const byOffset = new Map<number, typeof rows.value>()
-  for (const row of rows.value) {
-    const offset = Math.min(text.length, Math.max(0, row.event.reasoning_offset ?? text.length))
-    const steps = byOffset.get(offset) ?? []
-    steps.push(row)
-    byOffset.set(offset, steps)
-  }
-  if (!byOffset.has(text.length)) byOffset.set(text.length, [])
-  let start = 0
-  return [...byOffset.keys()].sort((a, b) => a - b).map(end => {
-    const group = {end, text: text.slice(start, end), rows: byOffset.get(end)!}
-    start = end
-    return group
-  })
-})
-
-const activeStep = computed(() => props.msg.streaming && props.trace?.status === 'running'
-  ? rows.value.reduce<TraceEvent | undefined>((latest, {event, status}) =>
-      status === 'running' && (!latest || event.seq > latest.seq) ? event : latest, undefined)
-  : undefined)
-
-const title = computed(() => {
-  const {streaming, text, stopped, kind, reasoningSeconds} = props.msg
-  if (activeStep.value) return t('trace.title.active', { step: label(activeStep.value.step) })
-  if (streaming && !text) return rows.value.length ? t('trace.title.preparing') : t('trace.title.thinking')
-  const status = props.msg.taskStatus ?? props.trace?.status
-  if (stopped || status === 'interrupted') return t('trace.title.interrupted')
-  if (kind === 'error') return t('trace.title.viewProcess')
-  if (status === 'error') return t('trace.title.incomplete')
-  return reasoningSeconds ? t('trace.title.thoughtFor', { n: reasoningSeconds }) : t('trace.title.thought')
-})
+watch(() => props.msg.hasTrace, has => {
+  if (has && props.msg.taskId) load()
+}, {immediate: true})
 </script>
 
 <style scoped>
-button {
+.trace {
+  width: 100%;
+  margin: 0 0 8px;
+  color: var(--trace-muted);
+}
+
+.trace-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 0;
+  gap: 8px;
+  min-height: 32px;
+  max-width: 100%;
+  padding: 2px 0;
   border: 0;
   background: transparent;
+  color: var(--trace-muted);
   font: inherit;
-  color: inherit;
+  font-size: 13px;
   cursor: pointer;
   border-radius: 6px;
 }
 
-.thinking-toggle {
-  min-height: 36px;
-  color: var(--text-2);
-  font-size: 14px;
-}
-
-.arrow {
-  width: 16px;
-  height: 16px;
-}
-
-dialog {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  max-width: none;
-  height: 100%;
-  max-height: none;
-  padding: 0;
-  border: 0;
-  margin: 0;
-  background: transparent;
-  color: var(--text-1);
-  /* 入场时关闭按钮还在屏幕外，避免自动聚焦滚动外层，只有正文可滚动。 */
-  overflow: clip;
-}
-
-dialog[open] {
-  display: grid;
-  place-items: center;
-}
-
-dialog::backdrop {
-  background: var(--mask);
-}
-
-.sheet {
-  display: flex;
-  flex-direction: column;
-  width: min(520px, 100%);
-  max-height: 76dvh;
-  background: var(--bg-raised);
-  border-radius: 22px;
-  box-shadow: 0 12px 48px var(--shadow-color-3);
+.trace-title-slot {
+  position: relative;
+  display: inline-grid;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
 }
 
-header {
+.trace-title {
+  grid-area: 1 / 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-title.shimmer {
+  color: var(--trace-muted);
+}
+
+.trace-title.leaving {
+  opacity: 0.28;
+  transform: translateY(-3px);
+}
+
+.chevron {
   flex: none;
-  display: grid;
-  place-items: center;
-  position: relative;
-  height: 64px;
-  user-select: none;
-  touch-action: none;
+  transition: transform 0.18s ease;
 }
 
-h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
+.chevron.open {
+  transform: rotate(180deg);
 }
 
-header button {
-  position: absolute;
-  left: 10px;
-  width: 44px;
-  height: 44px;
-  justify-content: center;
+.live-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
   border-radius: 50%;
+  background: var(--trace-running);
 }
 
-header svg {
-  width: 24px;
-  height: 24px;
+.trace-fold {
+  display: grid;
+  grid-template-rows: 0fr;
 }
 
-.sheet-body {
+.trace-fold.open {
+  grid-template-rows: 1fr;
+}
+
+.trace-clip {
   min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 8px 24px calc(24px + env(safe-area-inset-bottom));
+  overflow: hidden;
+  opacity: 0;
 }
 
-.trace-steps {
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.trace-fold.open .trace-clip {
+  opacity: 1;
 }
 
-li {
-  display: flex;
-  position: relative;
-  align-items: flex-start;
-  gap: 10px;
-  line-height: 24px;
-  font-size: 15px;
+.trace-panel {
+  padding: 14px 0 2px;
+  border-top: 1px solid var(--trace-line);
 }
 
-li:not(:last-child) {
-  padding-bottom: 22px;
-}
-
-li:not(:last-child)::before {
-  content: '';
-  position: absolute;
-  top: 27px;
-  left: 9px;
-  bottom: 3px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--border);
-}
-
-li svg {
-  flex: none;
+.trace-group + .trace-group {
   margin-top: 2px;
 }
 
-.step-label {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 8px;
-  flex: 1;
-  overflow-wrap: anywhere;
+.parallel {
+  padding: 4px 0 4px 8px;
+  border-left: 2px solid var(--trace-line);
 }
 
-.substep .step-label {
-  padding-left: 8px;
+.parallel-label, .trace-note, .text-btn {
+  margin: 0;
+  font-size: 12px;
+  color: var(--trace-muted);
 }
 
-small, p {
-  font-size: 13px;
-  color: var(--text-2);
-}
-
-small {
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-li > small:last-child:not(.step-status) {
-  min-width: 62px;
-  text-align: right;
-}
-
-.status-running .step-status, p button {
-  color: var(--accent-brand);
-}
-
-.status-error .step-status, .status-timeout .step-status {
-  color: var(--danger-text);
-}
-
-.status-partial .step-status {
-  color: var(--partial-text);
-}
-
-.thinking-toggle[aria-expanded="true"] .arrow {
-  transform: rotate(90deg);
-}
-
-.inline-thinking {
-  width: 100%;
-  position: relative;
-  color: var(--text-2);
-}
-
-.expand {
-  position: absolute;
-  right: 0;
-  bottom: 100%;
-  min-height: 36px;
+.trace-note, .text-btn {
   font-size: 13px;
 }
 
-.inline-body {
-  max-height: min(340px, 45vh);
-  overflow: auto;
-  padding: 3px 14px;
-  border-left: 2px solid var(--border);
+.text-btn {
+  border: 0;
+  background: none;
+  color: var(--trace-running);
+  cursor: pointer;
 }
 
-.inline-body.expanded {
-  max-height: none;
-  overflow: visible;
-}
-
-.thought-flow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-}
-
-.inline-body .trace-steps {
-  max-width: 560px;
-}
-
-.inline-body li {
-  font-size: 14px;
-  color: var(--text-1);
-}
-
-.inline-body li:not(:last-child) {
-  padding-bottom: 10px;
+.reasoning-wrap {
+  margin-top: 8px;
 }
 
 @media (hover: hover) {
-  .thinking-toggle:hover, .expand:hover {
-    color: var(--text-1);
-  }
-
-  header button:hover {
-    background: var(--bg-hover);
+  .trace-toggle:hover {
+    color: var(--trace-fg);
   }
 }
 
 @media (max-width: 768px) {
-  dialog[open] {
-    align-items: end;
-  }
-
-  .sheet {
-    width: 100%;
-    height: 55dvh;
-    min-height: min(340px, 80dvh);
-    max-height: 80dvh;
-    border-radius: 28px 28px 0 0;
-  }
-
-  header {
-    padding-top: 12px;
-  }
-
-  header::before {
-    content: '';
-    position: absolute;
-    top: 7px;
-    width: 40px;
-    height: 5px;
-    border-radius: 4px;
-    background: var(--border-strong);
-  }
-
-  header button {
-    top: 16px;
-  }
-
-  .sheet-body {
-    padding-inline: 20px;
-  }
-
-  .thinking-toggle {
+  .trace-toggle {
     min-height: 44px;
-    font-size: 15px;
-  }
-
-  li {
-    gap: 8px;
+    font-size: 14px;
   }
 }
 
-@media (prefers-reduced-motion: no-preference) and (max-width: 768px) {
-  .sheet {
-    animation: rise 180ms ease-out;
+@media (prefers-reduced-motion: no-preference) {
+  .trace-title.shimmer {
+    background-image: linear-gradient(
+      90deg,
+      var(--trace-muted) 0%,
+      var(--trace-muted) 36%,
+      var(--text-1) 50%,
+      var(--trace-muted) 64%,
+      var(--trace-muted) 100%
+    );
+    background-size: 220% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+    animation: shimmer 1.8s linear infinite;
   }
 
-  @keyframes rise {
-    from { transform: translateY(100%); }
+  .trace-title {
+    transition: opacity 0.14s ease, transform 0.14s ease;
+  }
+
+  .trace-fold {
+    transition: grid-template-rows 0.28s ease-in-out;
+  }
+
+  .trace-clip {
+    transition: opacity 0.24s ease-in-out;
+  }
+
+  @keyframes shimmer {
+    from { background-position: 100% 0; }
+    to { background-position: -100% 0; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron,
+  .trace-title,
+  .trace-fold,
+  .trace-clip {
+    transition: none;
   }
 }
 </style>

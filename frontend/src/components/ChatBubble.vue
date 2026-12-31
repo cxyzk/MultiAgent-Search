@@ -8,8 +8,9 @@
              v-html="renderMarkdown(text, true)" @click="onContentClick"></div>
       </ExecutionTrace>
       <div
-          v-if="msg.kind === 'assistant' && msg.text"
+          v-if="msg.kind === 'assistant' && msg.text && answerShown"
           class="bubble bubble-assistant markdown-body"
+          :class="{streaming: msg.streaming}"
           @click="onContentClick"
       >
         <template v-for="seg in answerSegments" :key="seg.key">
@@ -68,7 +69,7 @@
 </template>
 
 <script setup lang="ts">
-import {computed, ref} from 'vue'
+import {computed, onUnmounted, ref, watch} from 'vue'
 import {Marked, type TokensList} from 'marked'
 import hljs from 'highlight.js'
 import DOMPurify from 'dompurify'
@@ -84,6 +85,32 @@ const emit = defineEmits<{ preview: [code: string]; loadTrace: [taskId: string];
 
 // 引用列表的展开状态，每条消息独立
 const open = ref(false)
+const answerShown = ref(Boolean(props.msg.text))
+let answerTimer: number | undefined
+
+function reduceMotion() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+watch(() => [props.msg.streaming, props.msg.text] as const, ([streaming, text], previous) => {
+  window.clearTimeout(answerTimer)
+  if (!text) {
+    answerShown.value = false
+    return
+  }
+  // 正文若在任务结束时才出现，等轨迹收起后再淡入，避免高度跳变。
+  const appearedAtFinish = Boolean(previous?.[0]) && !streaming && !previous?.[1]
+  if (appearedAtFinish && !reduceMotion()) {
+    answerShown.value = false
+    answerTimer = window.setTimeout(() => {
+      answerShown.value = true
+    }, 280)
+    return
+  }
+  answerShown.value = true
+})
+
+onUnmounted(() => window.clearTimeout(answerTimer))
 
 const failure = computed(() => {
   const text = props.msg.text.trim()
@@ -424,6 +451,26 @@ const answerSegments = computed(() => parseAnswerSegments(answerText.value))
   border-radius: 0;
   /* 字号和颜色都由 .bubble / body 统一提供，这里不再重复声明 */
   padding-inline: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bubble-assistant {
+    animation: answer-in 0.2s ease-out;
+  }
+
+  .bubble-assistant.streaming :deep(> :last-child) {
+    animation: chunk-in 0.18s ease-out;
+  }
+
+  @keyframes answer-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes chunk-in {
+    from { opacity: 0.35; }
+    to { opacity: 1; }
+  }
 }
 
 .answer-error {
@@ -772,11 +819,11 @@ const answerSegments = computed(() => parseAnswerSegments(answerText.value))
 
 /* ===== 移动端 ===== */
 @media (max-width: 768px) {
-  .thinking-toggle ~ .bubble-assistant {
+  .trace ~ .bubble-assistant {
     padding-top: 0;
   }
 
-  .thinking-toggle ~ .bubble-assistant :deep(> :first-child) {
+  .trace ~ .bubble-assistant :deep(> :first-child) {
     margin-top: 0;
   }
 

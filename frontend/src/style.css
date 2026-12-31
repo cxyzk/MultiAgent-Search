@@ -62,11 +62,22 @@
     --danger-wash-weak:  #fef2f2;
     --success:           #22c55e;
     --success-text:      #16a34a;
-    --partial-text:      #6656a5;
-    --trace-violet:      #7355bd;
-    --trace-blue:        #346aca;
-    --trace-green:       #23834e;
-    --trace-teal:        #087f8c;
+    /* 执行轨迹只复用全站中性色和单一强调色，避免再铺一套独立配色。 */
+    --trace-fg:          var(--text-1);
+    --trace-muted:       var(--text-2);
+    --trace-icon:        var(--text-2);
+    --trace-line:        var(--border);
+    --trace-surface:     var(--bg-sunken);
+    --trace-hover:       var(--bg-hover);
+    --trace-running:     var(--accent-brand);
+    --trace-error:       var(--danger-text);
+    --trace-error-wash:  var(--danger-wash-weak);
+    --trace-code-bg:     var(--bg-inset);
+    --trace-code-border: var(--border);
+    --trace-chip-bg:     var(--bg-hover);
+    --trace-chip-fg:     var(--text-2);
+    --trace-favicon-bg:  #fff;
+    --trace-favicon-ring: var(--border-subtle);
 
     /* 结构 */
     --mask:            rgba(17, 24, 39, 0.45);
@@ -122,11 +133,8 @@ html[data-theme="dark"] {
     --danger-wash-weak: #382323;
     --success: #54da8c;
     --success-text: #72db9f;
-    --partial-text: #c1b5fa;
-    --trace-violet: #b8a1ff;
-    --trace-blue: #8db7ff;
-    --trace-green: #70d99b;
-    --trace-teal: #62ceda;
+    --trace-favicon-bg: #3f3f42;
+    --trace-favicon-ring: #555558;
     --mask: rgb(0 0 0 / 60%);
     --scroll-thumb: rgb(255 255 255 / 20%);
     --toast-bg: #ececec;

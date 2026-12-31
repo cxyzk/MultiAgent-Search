@@ -1,34 +1,19 @@
 <template>
-  <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none"
-       stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-    <path :d="paths.get(name === 'tavily_search' ? 'search' : name) ?? fallback" :stroke="colors.get(name) ?? 'currentColor'"/>
+  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+       stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path :d="paths.get(name === 'tavily_search' ? 'search' : name) ?? fallback"/>
   </svg>
 </template>
 
 <script lang="ts">
-const colors = new Map([
-  ['plan', 'var(--trace-violet)'],
-  ['load_skill', 'var(--trace-violet)'],
-  ['session_summary', 'var(--trace-violet)'],
-  ['manage_memory', 'var(--trace-violet)'],
-  ['tavily_search', 'var(--trace-blue)'],
-  ['search_agent', 'var(--trace-blue)'],
-  ['search', 'var(--trace-blue)'],
-  ['supplement', 'var(--trace-blue)'],
-  ['recall_research', 'var(--trace-blue)'],
-  ['assess', 'var(--trace-green)'],
-  ['recall_evidence', 'var(--trace-green)'],
-  ['fetch_url', 'var(--trace-teal)'],
-  ['kb_search', 'var(--trace-teal)'],
-  ['weather_agent', 'var(--trace-teal)'],
-  ['get_weather', 'var(--trace-teal)'],
-])
-
 const fallback = 'M14 7a5 5 0 0 0-6 6l-5 5a2 2 0 0 0 3 3l5-5a5 5 0 0 0 6-6l-3 3-3-3z'
 const paths = new Map([
-  ['clock', 'M12 3a9 9 0 1 1-9 9M12 7v5l3 2M4 8h.1M7 4.5h.1'],
+  ['clock', 'M12 3a9 9 0 1 1-9 9M12 7v5l3 2'],
   ['close', 'M5 5l14 14M19 5 5 19'],
   ['arrow', 'M9 5l7 7-7 7'],
+  ['chevron', 'M6 9l6 6 6-6'],
+  ['check', 'M5 12.5 9.5 17 19 7.5'],
+  ['error', 'M12 8v5M12 16.5v.1M12 3.5 21 20H3z'],
   ['search_agent', 'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M2.5 12h19M12 2.5q-8 9.5 0 19 8-9.5 0-19'],
   ['plan', 'M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1'],
   ['search', 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6'],
