@@ -121,6 +121,25 @@ async def test_graph_finalizes_without_tools_at_round_limit(monkeypatch):
     )
 
 
+async def test_no_tools_retry_adds_notice_once(monkeypatch):
+    seen = []
+
+    async def call_model(messages, tools, *args, **kwargs):
+        seen.append(messages[0]["content"])
+        if len(seen) == 1:
+            return "", [], {"role": "assistant", "content": ""}
+        return "done", [], {"role": "assistant", "content": "done"}
+
+    monkeypatch.setattr(graph, "_call_model", call_model)
+    answer = await graph.run_agent_graph("system prompt", [], {}, "question", agent_name="test")
+
+    notice = "本轮没有可用工具。直接根据已有对话和资料作答，不要声称已经搜索，也不要编造工具结果。"
+    assert answer == "done"
+    assert len(seen) == 2
+    assert seen[0].count(notice) == 1
+    assert seen[1].count(notice) == 1
+
+
 async def test_tool_timeout_and_shared_tool_limit(monkeypatch):
     monkeypatch.setattr(graph.settings, "agent_max_tool_calls", 2)
     monkeypatch.setattr(graph.settings, "agent_tool_concurrency", 1)
