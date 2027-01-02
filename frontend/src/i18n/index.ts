@@ -176,6 +176,13 @@ const zhCN = {
   'bubble.citations.collapse': '收起参考片段（{n}）',
   'bubble.code.expand': '展开代码',
   'bubble.code.collapse': '折叠代码',
+  'bubble.code.expandAll': '展开全部 · 共 {n} 行',
+  'bubble.code.collapseAll': '收起代码',
+  'bubble.code.expandAria': '展开代码，共 {n} 行',
+  'bubble.code.collapseAria': '收起代码',
+  'bubble.table.title': '表格',
+  'bubble.table.copyMarkdown': '复制 Markdown',
+  'bubble.table.exportCsv': '导出 CSV',
 
   // ComposerOptions
   'composer.tools': '工具',
@@ -498,6 +505,13 @@ const en: Record<MessageKey, string> = {
   'bubble.citations.collapse': 'Hide sources ({n})',
   'bubble.code.expand': 'Expand code',
   'bubble.code.collapse': 'Collapse code',
+  'bubble.code.expandAll': 'Show all · {n} lines',
+  'bubble.code.collapseAll': 'Collapse code',
+  'bubble.code.expandAria': 'Expand code, {n} lines',
+  'bubble.code.collapseAria': 'Collapse code',
+  'bubble.table.title': 'Table',
+  'bubble.table.copyMarkdown': 'Copy Markdown',
+  'bubble.table.exportCsv': 'Export CSV',
 
   // ComposerOptions
   'composer.tools': 'Tools',

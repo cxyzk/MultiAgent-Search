@@ -69,8 +69,8 @@
 </template>
 
 <script setup lang="ts">
-import {computed, onUnmounted, ref, watch} from 'vue'
-import {Marked, type TokensList} from 'marked'
+import {computed, onUnmounted, ref, useId, watch} from 'vue'
+import {Marked, type Tokens, type TokensList} from 'marked'
 import hljs from 'highlight.js'
 import DOMPurify from 'dompurify'
 import type {ChatMessage} from '../types/types'
@@ -112,6 +112,9 @@ watch(() => [props.msg.streaming, props.msg.text] as const, ([streaming, text], 
 
 onUnmounted(() => window.clearTimeout(answerTimer))
 
+// aria-controls 用的实例前缀：每条消息的代码块 id 不能撞车
+const uid = useId()
+
 const failure = computed(() => {
   const text = props.msg.text.trim()
   if (!props.msg.taskId) return t('bubble.err.unsent')
@@ -134,7 +137,10 @@ function formatTokens(n: number): string {
 /** 只有纯 HTML 能直接跑；vue 单文件组件跑不了，给了按钮等于骗人 */
 const RUNNABLE_LANGS = new Set(['html', 'htm', 'xhtml'])
 
-/** 超过该行数的代码块默认折叠 */
+/** 折叠态保留的预览行数（同步注入 CSS 变量，改这里 CSS 自动跟着变） */
+const COLLAPSED_PREVIEW_LINES = 4
+
+/** 超过该行数才提供折叠，并默认折叠；短代码块不渲染折叠控件 */
 const AUTO_COLLAPSE_LINES = 20
 
 /** 记录用户手动切换过的代码块折叠状态（key = "a-0" / "r-0"），避免流式重渲染冲掉 */
@@ -142,13 +148,14 @@ const codeFoldOverrides = new Map<string, boolean>()
 let activeRenderScope = 'a'
 let activeCodeIndex = 0
 
-/** 生成"工具栏 + 代码体"的 HTML（由自定义 renderer 调用） */
+/** 生成"工具栏 + 代码体 + 底部折叠条"的 HTML（由自定义 renderer 调用） */
 function buildCodeBlock(language: string, highlightedHtml: string, codeKey: string, lineCount: number): string {
   // 语言名来自模型输出，拼进 HTML 前只保留安全字符
   const label = (language || 'text').replace(/[^\w#+.-]/g, '') || 'text'
-  const isCollapsed = codeFoldOverrides.has(codeKey)
-      ? codeFoldOverrides.get(codeKey)!
-      : lineCount > AUTO_COLLAPSE_LINES
+  // 短块折叠了也裁不掉任何内容 → 不给控件，避免"点了只转箭头"的死按钮
+  const canFold = lineCount > AUTO_COLLAPSE_LINES
+  const isCollapsed = canFold && (codeFoldOverrides.get(codeKey) ?? true)
+  const bodyId = `code-${uid}-${codeKey}`
 
   // 模型常大写（```HTML），比较时统一小写
   const runButton = RUNNABLE_LANGS.has(label.toLowerCase())
@@ -158,21 +165,43 @@ function buildCodeBlock(language: string, highlightedHtml: string, codeKey: stri
         + `${t('common.run')}</button>`
       : ''
 
+  const labelHtml = `<span class="code-lang">${label}</span>`
+
+  // 次入口：工具栏里的语言名；主入口是代码块底部的整宽操作条
+  const toolbarHead = canFold
+      ? `<button type="button" class="code-toggle" aria-expanded="${!isCollapsed}" aria-controls="${bodyId}"`
+        + ` title="${isCollapsed ? t('bubble.code.expand') : t('bubble.code.collapse')}"`
+        + ` aria-label="${isCollapsed ? t('bubble.code.expandAria', {n: lineCount}) : t('bubble.code.collapseAria')}">`
+        + `<svg class="code-toggle-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"`
+        + ` stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">`
+        + `<path d="M6 9l6 6 6-6"/></svg>${labelHtml}</button>`
+      : `<span class="code-lang-wrap">${labelHtml}</span>`
+
+  const foldBar = canFold
+      ? `<button type="button" class="code-fold-bar" aria-expanded="${!isCollapsed}" aria-controls="${bodyId}">`
+        + `<span class="code-fold-text">${isCollapsed
+            ? t('bubble.code.expandAll', {n: lineCount})
+            : t('bubble.code.collapseAll')}</span>`
+        + `<svg class="code-fold-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"`
+        + ` stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">`
+        + `<path d="M6 9l6 6 6-6"/></svg>`
+        + `</button>`
+      : ''
+
   return (
-      `<div class="code-block${isCollapsed ? ' collapsed' : ''}" data-code-key="${codeKey}">` +
+      `<div class="code-block${isCollapsed ? ' collapsed' : ''}" data-code-key="${codeKey}"`
+      + ` data-lines="${lineCount}" style="--code-preview-lines:${COLLAPSED_PREVIEW_LINES}">` +
       `<div class="code-toolbar">` +
-      `<button type="button" class="code-toggle" aria-expanded="${!isCollapsed}" title="${isCollapsed ? t('bubble.code.expand') : t('bubble.code.collapse')}">` +
-      `<svg class="code-toggle-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"` +
-      ` stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
-      `<path d="M6 9l6 6 6-6"/></svg>` +
-      `<span class="code-lang">${label}</span>` +
-      `</button>` +
+      toolbarHead +
       `<span class="code-actions">` +
       `<button type="button" class="code-btn code-copy">${t('common.copy')}</button>` +
       runButton +
       `</span>` +
       `</div>` +
+      `<div class="code-body" id="${bodyId}">` +
       `<pre><code class="hljs language-${label}">${highlightedHtml}</code></pre>` +
+      `</div>` +
+      foldBar +
       `</div>`
   )
 }
@@ -209,19 +238,89 @@ function flashButton(button: HTMLButtonElement, text: string): void {
   }, 1500)
 }
 
+/** 表格工具栏按钮的临时反馈：按钮里有图标，不能像 flashButton 那样改整个 textContent */
+function flashTableButton(button: HTMLButtonElement, text: string): void {
+  const label = button.querySelector<HTMLElement>('.md-table-btn-text')
+  if (!label) return
+  const original = label.textContent ?? ''
+  label.textContent = text
+  button.classList.add('done')
+  window.setTimeout(() => {
+    label.textContent = original
+    button.classList.remove('done')
+  }, 1500)
+}
+
+/** 表格 → CSV：带 BOM（Excel 打开中文不乱码），所有单元格加引号并转义内部引号 */
+function exportTableCsv(block: HTMLElement): void {
+  const table = block.querySelector('table')
+  if (!table) return
+  const quote = (value: string) => `"${value.replace(/"/g, '""')}"`
+  const rows = Array.from(table.querySelectorAll('tr')).map(tr =>
+      Array.from(tr.querySelectorAll('th, td'))
+          .map(cell => quote((cell.textContent ?? '').replace(/\s+/g, ' ').trim()))
+          .join(','))
+  const csv = '\uFEFF' + rows.join('\r\n')
+  const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}))
+  const link = document.createElement('a')
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  link.href = url
+  link.download = `table-${stamp}.csv`
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/** 同步一个代码块内所有折叠控件（工具栏开关 + 底部操作条）的文案与 ARIA */
+function applyFoldState(block: HTMLElement, collapsed: boolean, lineCount: number): void {
+  block.classList.toggle('collapsed', collapsed)
+
+  const toggle = block.querySelector<HTMLButtonElement>('button.code-toggle')
+  if (toggle) {
+    toggle.setAttribute('aria-expanded', String(!collapsed))
+    toggle.title = collapsed ? t('bubble.code.expand') : t('bubble.code.collapse')
+    toggle.setAttribute('aria-label', collapsed
+        ? t('bubble.code.expandAria', {n: lineCount})
+        : t('bubble.code.collapseAria'))
+  }
+
+  const bar = block.querySelector<HTMLButtonElement>('button.code-fold-bar')
+  if (bar) {
+    bar.setAttribute('aria-expanded', String(!collapsed))
+    const text = bar.querySelector<HTMLElement>('.code-fold-text')
+    if (text) {
+      text.textContent = collapsed
+          ? t('bubble.code.expandAll', {n: lineCount})
+          : t('bubble.code.collapseAll')
+    }
+  }
+}
+
 /** v-html 渲染的按钮不在 Vue 响应式里 → 事件委托统一处理 */
 async function onContentClick(event: MouseEvent): Promise<void> {
   const target = event.target as HTMLElement
-  const toggle = target.closest<HTMLButtonElement>('button.code-toggle')
-  if (toggle) {
-    const block = toggle.closest<HTMLElement>('.code-block')
+  const foldControl = target.closest<HTMLButtonElement>('button.code-toggle, button.code-fold-bar')
+  if (foldControl) {
+    const block = foldControl.closest<HTMLElement>('.code-block')
     if (!block) return
     const nextCollapsed = !block.classList.contains('collapsed')
-    block.classList.toggle('collapsed', nextCollapsed)
-    toggle.setAttribute('aria-expanded', String(!nextCollapsed))
-    toggle.title = nextCollapsed ? t('bubble.code.expand') : t('bubble.code.collapse')
+    applyFoldState(block, nextCollapsed, Number(block.dataset.lines) || 0)
     const key = block.dataset.codeKey
     if (key) codeFoldOverrides.set(key, nextCollapsed)
+    return
+  }
+
+  const tableBtn = target.closest<HTMLButtonElement>('button.md-table-btn')
+  if (tableBtn) {
+    const block = tableBtn.closest<HTMLElement>('.md-table-block')
+    if (!block) return
+    if (tableBtn.classList.contains('md-table-copy')) {
+      const ok = await copyToClipboard(block.dataset.md ?? '')
+      flashTableButton(tableBtn, ok ? t('common.copied') : t('common.copyFailed'))
+    } else if (tableBtn.classList.contains('md-table-export')) {
+      exportTableCsv(block)
+    }
     return
   }
 
@@ -250,7 +349,18 @@ function escapeAttr(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-// Markdown 渲染管线：自定义 code / link 渲染 -> 语法高亮 -> DOMPurify 消毒
+// 表格工具栏图标（v-html 里内联，避免额外组件）
+const TABLE_ICON = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor"`
+    + ` stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">`
+    + `<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>`
+const TABLE_COPY_ICON = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor"`
+    + ` stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">`
+    + `<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>`
+const TABLE_EXPORT_ICON = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor"`
+    + ` stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">`
+    + `<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>`
+
+// Markdown 渲染管线：自定义 code / table / link 渲染 -> 语法高亮 -> DOMPurify 消毒
 const streaming = computed(() => props.msg.streaming)
 const md = new Marked({
   renderer: {
@@ -273,6 +383,30 @@ const md = new Marked({
       const codeKey = `${activeRenderScope}-${activeCodeIndex++}`
       const lineCount = text.replace(/\n$/, '').split('\n').length
       return buildCodeBlock(language, highlighted, codeKey, lineCount)
+    },
+    table(token) {
+      // 卡片外壳 + 顶部工具栏；表格本体放进 .md-table-scroll 负责横向滚动
+      // data-md 保存原始 Markdown，供“复制 Markdown”使用
+      const cell = (c: Tokens.TableCell, tag: 'th' | 'td') =>
+          `<${tag}${c.align ? ` style="text-align:${c.align}"` : ''}>${this.parser.parseInline(c.tokens)}</${tag}>`
+      const head = token.header.map(c => cell(c, 'th')).join('')
+      const body = token.rows
+          .map(row => `<tr>${row.map(c => cell(c, 'td')).join('')}</tr>`)
+          .join('')
+      return `<div class="md-table-block" data-md="${escapeAttr(token.raw)}">`
+          + `<div class="md-table-bar">`
+          + `<span class="md-table-title">${TABLE_ICON}${t('bubble.table.title')}</span>`
+          + `<span class="md-table-actions">`
+          + `<button type="button" class="md-table-btn md-table-copy">`
+          + `${TABLE_COPY_ICON}<span class="md-table-btn-text">${t('bubble.table.copyMarkdown')}</span></button>`
+          + `<button type="button" class="md-table-btn md-table-export">`
+          + `${TABLE_EXPORT_ICON}<span class="md-table-btn-text">${t('bubble.table.exportCsv')}</span></button>`
+          + `</span>`
+          + `</div>`
+          + `<div class="md-table-scroll"><table><thead><tr>${head}</tr></thead>`
+          + (body ? `<tbody>${body}</tbody>` : '')
+          + `</table></div>`
+          + `</div>`
     },
     link({href, title, tokens}) {
       const label = this.parser.parseInline(tokens)
@@ -604,23 +738,71 @@ const answerSegments = computed(() => parseAnswerSegments(answerText.value))
   transform: rotate(-90deg);
 }
 
-.markdown-body :deep(.code-block.collapsed pre) {
+/* 代码体包一层，作为折叠裁切/定位的上下文 */
+.markdown-body :deep(.code-body) {
   position: relative;
 }
 
-.markdown-body :deep(.code-block.collapsed pre code) {
-  max-height: calc(10 * 1.6em + 24px);
+/* 折叠态只保留前 N 行完整预览（N 由 buildCodeBlock 注入）。
+   ★ 只加 padding-top：overflow 在 padding box 边缘裁切，把上下 padding 都算进
+   max-height 的话，下一行会从 padding-bottom 里露出半截 */
+.markdown-body :deep(.code-block.collapsed .code-body pre code) {
+  max-height: calc(var(--code-preview-lines, 4) * 1.6em + 12px);
   overflow: hidden;
 }
 
-.markdown-body :deep(.code-block.collapsed pre::after) {
-  content: '';
-  position: absolute;
-  inset-inline: 0;
-  bottom: 0;
-  height: 36px;
-  background: linear-gradient(to bottom, transparent, var(--bg-inset));
-  pointer-events: none;
+/* 短代码块：语言名只是标签，不是按钮 */
+.markdown-body :deep(.code-lang-wrap) {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  padding: 3px 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+/* 底部整宽操作条：折叠态「展开全部 · 共 N 行」，展开态「收起代码」 */
+.markdown-body :deep(.code-fold-bar) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--theme-switch-track) 55%, var(--bg-inset));
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+@media (hover: hover) {
+  .markdown-body :deep(.code-fold-bar:hover) {
+    background: var(--bg-hover-inset);
+    color: var(--text-1);
+  }
+}
+
+.markdown-body :deep(.code-fold-icon) {
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+/* 展开态：底栏变成「收起代码」，箭头朝上 */
+.markdown-body :deep(.code-block:not(.collapsed) .code-fold-icon) {
+  transform: rotate(180deg);
+}
+
+.markdown-body :deep(.code-toggle:focus-visible),
+.markdown-body :deep(.code-fold-bar:focus-visible),
+.markdown-body :deep(.code-btn:focus-visible),
+.markdown-body :deep(.md-table-btn:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .markdown-body :deep(.code-lang) {
@@ -726,19 +908,126 @@ const answerSegments = computed(() => parseAnswerSegments(answerText.value))
   font-family: Consolas, monospace;
 }
 
-.markdown-body :deep(table) {
-  border-collapse: collapse;
-  /* 按内容撑开列宽（不被压扁），超出气泡宽度时才横向滚动 */
-  display: block;
-  width: max-content;
+/* ===== Markdown 表格：圆角卡片 + 工具栏（复制 Markdown / 导出 CSV） =====
+   工具栏固定在卡片顶部，表格在 .md-table-scroll 里横向滚动 */
+.markdown-body :deep(.md-table-block) {
+  margin: 10px 0;
   max-width: 100%;
-  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-raised);
+}
+
+.markdown-body :deep(.md-table-bar) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.markdown-body :deep(.md-table-title) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   white-space: nowrap;
+}
+
+.markdown-body :deep(.md-table-actions) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.markdown-body :deep(.md-table-btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.markdown-body :deep(.md-table-btn svg) {
+  flex-shrink: 0;
+}
+
+@media (hover: hover) {
+  .markdown-body :deep(.md-table-btn:hover) {
+    background: var(--bg-hover-inset);
+    border-color: var(--border-strong);
+    color: var(--text-1);
+  }
+}
+
+.markdown-body :deep(.md-table-btn.done) {
+  color: var(--success-text);
+  border-color: color-mix(in srgb, var(--success-text) 35%, var(--border));
+}
+
+.markdown-body :deep(.md-table-scroll) {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+  -webkit-overflow-scrolling: touch;
+}
+
+.markdown-body :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: left;
 }
 
 .markdown-body :deep(th),
 .markdown-body :deep(td) {
-  padding: 4px 10px;
+  padding: 9px 14px;
+  /* 给每列一个下限：窄屏上短标签列不会被挤成两三个字一行 */
+  min-width: 5em;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body :deep(thead th) {
+  /* 不另铺底色：和顶部工具栏共用卡片底色，避免两块颜色拼接 */
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+
+.markdown-body :deep(tbody td) {
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-1);
+}
+
+/* 第一行紧贴表头，表头底边已经有一条分隔线，不重复画 */
+.markdown-body :deep(tbody tr:first-child td) {
+  border-top: none;
+}
+
+@media (hover: hover) {
+  .markdown-body :deep(tbody tr:hover td) {
+    background: color-mix(in srgb, var(--bg-hover-inset) 55%, transparent);
+  }
 }
 
 
@@ -846,27 +1135,62 @@ const answerSegments = computed(() => parseAnswerSegments(answerText.value))
     font-size: 13px;
   }
 
+  /* 折叠控件热区加大；预览高度按移动端字号/内边距重算 */
+  .markdown-body :deep(.code-toggle) {
+    min-height: 36px;
+    padding: 6px 8px;
+    margin-left: -8px;
+    font-size: 13px;
+  }
+
+  .markdown-body :deep(.code-lang-wrap) {
+    font-size: 13px;
+  }
+
+  .markdown-body :deep(.code-fold-bar) {
+    height: 40px;
+    font-size: 13px;
+  }
+
+  /* 移动端字号 12px / line-height 1.55 / 上 padding 10px，预览高度跟着重算 */
+  .markdown-body :deep(.code-block.collapsed .code-body pre code) {
+    max-height: calc(var(--code-preview-lines, 4) * 1.55em + 10px);
+  }
+
   /* 行内代码同步缩小，和块代码保持比例 */
   .markdown-body :deep(code) {
     font-size: 12px;
     padding: 1px 4px;
   }
 
-  /* 表格字号也收一点，13px 在 390px 屏上一行放不下几列 */
+  /* 表格字号收一点，内边距也收紧；横向滚动由 .md-table-scroll 负责 */
   .markdown-body :deep(th),
   .markdown-body :deep(td) {
-    font-size: 12px;
-    padding: 4px 8px;
+    padding: 8px 10px;
+    font-size: 13px;
   }
 
-  /* 表格在窄屏复用基础样式（max-content + nowrap + 横向滚动），无需额外覆盖 */
+  .markdown-body :deep(thead th) {
+    font-size: 12px;
+  }
+
+  /* 首列通常是行标签，窄屏上别被挤成两三个字一行 */
+  .markdown-body :deep(th:first-child),
+  .markdown-body :deep(td:first-child) {
+    white-space: nowrap;
+  }
+
+  /* 表格工具栏按钮：手机上加大触摸区域 */
+  .markdown-body :deep(.md-table-btn) {
+    padding: 6px 9px;
+  }
 
   /* 移动端：横向滚动条默认隐藏（滑动功能保留，PC 不受影响） */
-  .markdown-body :deep(table) {
+  .markdown-body :deep(.md-table-scroll) {
     scrollbar-width: none;        /* Firefox */
   }
 
-  .markdown-body :deep(table)::-webkit-scrollbar {
+  .markdown-body :deep(.md-table-scroll)::-webkit-scrollbar {
     display: none;                /* WebKit / Android Chrome */
   }
 
