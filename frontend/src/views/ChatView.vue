@@ -192,7 +192,8 @@
         </div>
       </header>
       <div class="chat-app" :class="{'chat-app-empty': emptyChat}">
-        <main ref="listEl" class="message-list">
+        <main ref="listEl" class="message-list" :class="{folding: !!foldScroll}"
+              @wheel.passive="cancelFoldScroll" @touchmove.passive="cancelFoldScroll">
           <div ref="innerEl" class="message-inner">
             <p v-if="loadingOlder" class="history-status" role="status">{{ t('chat.loadingOlder') }}</p>
             <p v-else-if="olderError" class="history-status" role="alert">
@@ -296,7 +297,7 @@
 import type {Account} from '../api'
 const props = defineProps<{account: Account}>()
 const emit = defineEmits<{logout: []}>()
-import {ref, computed, watch, nextTick, onMounted, onUnmounted} from 'vue'
+import {ref, shallowRef, computed, watch, nextTick, onMounted, onUnmounted} from 'vue'
 import {t} from '../i18n'
 import {fetchMessages, fetchSessions, fetchTasks, submitTask, deleteSession, renameSession, retryTask, stopTask} from '../api'
 import type {SessionMessage} from '../api'
@@ -899,6 +900,7 @@ let navigation = 0
 function switchSession(id: string | null, replace = false): void {
   writeSessionPath(id, replace)
   if (id === sessionId.value && id !== null) return
+  foldScroll.value = undefined
   pickEmptyHint()
   restoreRequest++   // 作废上一个会话仍在途的历史请求，避免误清新会话的加载态
   navigation++
@@ -1175,6 +1177,7 @@ async function handleStop(): Promise<void> {
 // 改为观察内容容器的实际高度，高度一变就贴底：
 // 覆盖流式追加、图片加载、代码块渲染等全部情况，且每帧最多触发一次。
 const stickToBottom = ref(true)            // 用户是否贴着底部
+let pinnedScrollTop = 0
 let ro: ResizeObserver | null = null
 
 // 距底部 80px 以内算贴底；超出就当作在翻历史，不再强行拉回
@@ -1185,25 +1188,112 @@ function updateStick(): void {
 }
 
 function onListScroll(): void {
-  updateStick()
   const el = listEl.value
-  if (el && el.scrollTop < 80) void loadOlder()
+  if (!el || foldScroll.value) return
+  // 收起思考产生的 scroll 可能晚于下一段正文到达。只有位置确实上移才退出贴底。
+  if (!stickToBottom.value || el.scrollTop < pinnedScrollTop) updateStick()
+  if (el.scrollTop < 80) void loadOlder()
 }
 
-// 用户手动展开思考时保留当前阅读位置，避免列表随高度变化跳到底部。
-async function preserveReadingPosition() {
+// 折叠过程中由面板的实际高度驱动滚动，避免贴底逻辑与动画相互拉扯。
+const foldScroll = shallowRef<() => void>()
+
+function cancelFoldScroll() {
+  if (!foldScroll.value) return
+  foldScroll.value = undefined
+  pinnedScrollTop = listEl.value?.scrollTop ?? 0
+  updateStick()
+}
+
+// 收起期间正文可能继续换行。短暂平滑追上最新内容，滚轮、触摸或下一次切换均可打断。
+async function resumeFollowing(list: HTMLElement) {
+  let bottom = list.scrollHeight - list.clientHeight
+  if (bottom - list.scrollTop > 1 && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const measure = () => { bottom = list.scrollHeight - list.clientHeight }
+    foldScroll.value = measure
+    let last = performance.now()
+    const end = last + 200
+    while (last < end && bottom - list.scrollTop > 1) {
+      const now = await new Promise<number>(requestAnimationFrame)
+      if (foldScroll.value !== measure) return
+      if (now <= last) continue
+      const remaining = Math.max(0, end - now) / (end - last)
+      list.scrollTop += (bottom - list.scrollTop) * (1 - remaining ** 2)
+      last = now
+    }
+  }
+  scrollToBottom()
+}
+
+async function preserveReadingPosition(fold: HTMLElement, opening: boolean) {
   const list = listEl.value
-  if (!list) return
+  const inner = innerEl.value
+  const clip = fold.firstElementChild
+  if (!list || !inner || !(clip instanceof HTMLElement)) return
+  const follow = stickToBottom.value
   const top = list.scrollTop
+  const rect = fold.getBoundingClientRect()
+  const height = rect.height
+  const viewport = list.getBoundingClientRect()
+  const safeTop = viewport.top + parseFloat(getComputedStyle(inner).paddingTop)
+  const room = Math.max(0, fold.parentElement!.getBoundingClientRect().top - safeTop)
+  // 只对屏幕内能看到的高度做过渡，避免几屏长的轨迹在最后几帧突然收完。
+  const visible = viewport.bottom - rect.top
+  // 动画途中反向点击时沿用同一个高度上限，避免起点突变。
+  const limit = parseFloat(clip.style.maxHeight)
+    || Math.max(1, visible + (opening && follow ? room : 0))
+  // 已完成的回答高度固定。先算收起后的滚动范围，让标题和正文同步移动，
+  // 避免面板缩到触底才突然带动标题。屏幕外被裁掉的部分不计入进度。
+  const collapsedBottom = Math.max(0, inner.getBoundingClientRect().height - height - list.clientHeight)
+  const travel = Math.max(0, top - collapsedBottom)
+  const startHeight = Math.min(height, limit)
+  const stable = !running.value
+  clip.style.maxHeight = limit + 'px'
+  let lastTop = top
+  const sync = () => {
+    if (!fold.isConnected) return
+    if (!opening) {
+      if (stable && startHeight > 0) {
+        const progress = 1 - Math.min(1, fold.getBoundingClientRect().height / startHeight)
+        list.scrollTop = top - travel * progress
+        return
+      }
+      // 收起时仅允许列表随可滚动范围缩小，抵消同时到达的正文换行。
+      lastTop = Math.min(lastTop, list.scrollTop, list.scrollHeight - list.clientHeight)
+      list.scrollTop = lastTop
+      return
+    }
+    if (!follow) return
+    // 面板很长时，只滚到标题抵达可视区上沿，保留收起入口。
+    const full = Math.min(limit, clip.scrollHeight) - height
+    if (full > 0) list.scrollTop = top + (fold.getBoundingClientRect().height - height) * Math.min(1, room / full)
+  }
+  foldScroll.value = sync
   await nextTick()
-  list.scrollTop = top
+  await Promise.allSettled(fold.getAnimations().map(animation => animation.finished))
+  if (foldScroll.value !== sync) {
+    if (!fold.getAnimations().length) clip.style.removeProperty('max-height')
+    return
+  }
+  sync()
+  clip.style.removeProperty('max-height')
+  if (!fold.isConnected) {
+    foldScroll.value = undefined
+    return
+  }
+  if (!opening && follow) return resumeFollowing(list)
+  foldScroll.value = undefined
   stickToBottom.value = list.scrollHeight - list.clientHeight - list.scrollTop <= 1
+  pinnedScrollTop = list.scrollTop
 }
 
 function scrollToBottom(): void {
+  foldScroll.value = undefined
   stickToBottom.value = true
   const el = listEl.value
-  if (el) el.scrollTop = el.scrollHeight
+  if (!el) return
+  el.scrollTop = el.scrollHeight
+  pinnedScrollTop = el.scrollTop
 }
 
 onMounted(() => {
@@ -1215,7 +1305,8 @@ onMounted(() => {
         // 两侧预留的滚动条空间由系统决定，浮动滚动条为 0。
         scrollGutter.value = (list.offsetWidth - list.clientWidth) / 2
       }
-      if (stickToBottom.value) scrollToBottom()
+      if (foldScroll.value) foldScroll.value()
+      else if (stickToBottom.value) scrollToBottom()
       else updateStick()
     })
     ro.observe(innerEl.value)
@@ -1239,6 +1330,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  foldScroll.value = undefined
   clearStreamUpdate()
   ro?.disconnect()                                   // 停止观察内容高度
   ro = null
@@ -1887,6 +1979,10 @@ watch(() => route.path, () => {
   overflow-x: hidden;
   min-height: 0; /* ★ */
   /* 居中交给内层容器：滚动容器保持全宽，滚动条才会贴窗口右侧 */
+}
+
+.message-list.folding {
+  overflow-anchor: none;
 }
 
 /* 内容列：800px 居中（margin auto，不依赖 calc，折叠动画/缩放时都稳） */

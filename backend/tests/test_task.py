@@ -76,12 +76,15 @@ async def test_task_failure_records_error(monkeypatch):
         assert task.status == "error"
         assert "模型挂了" in (task.error or "")
 
-async def test_tool_calls_jsonb_roundtrip(db_session):
+async def test_tool_calls_save_only_metadata_without_mutating_live_call(db_session):
     sessions = SessionService(db_session)
     await sessions.ensure_session("jsonb")
     calls = [{"id": "a", "function": {"name": "search", "arguments": "{}"}}]
     await sessions.append("jsonb", role="assistant", content="检索中", tool_calls=calls)
-    assert await db_session.scalar(select(Message.tool_calls)) == calls
+    assert await db_session.scalar(select(Message.tool_calls)) == [
+        {"id": "a", "type": "function", "function": {"name": "search"}},
+    ]
+    assert calls[0]["function"]["arguments"] == "{}"
     assert await sessions.get_history("jsonb") == []
     assert (await sessions.list_messages("jsonb"))["items"] == []
 

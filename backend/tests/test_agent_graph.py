@@ -30,7 +30,8 @@ async def test_main_calls_tavily_directly(monkeypatch):
     calls, saved, progress, tokens, trace = [], [], [], [], []
 
     async def fake_search(**kwargs):
-        return {"results": [{"content": "evidence", "url": "https://example.org/article"}]}
+        assert kwargs["query"] == "topic"
+        return {"queries": ["topic"], "results": [{"content": "evidence", "url": "https://example.org/article"}]}
 
     async def call_model(messages, tools, on_token, agent_name, **kwargs):
         calls.append(agent_name)
@@ -41,6 +42,7 @@ async def test_main_calls_tavily_directly(monkeypatch):
             assert {"tavily_search", "search_agent"} <= names
             return tool_response("tavily_search", {"query": "topic"})
         result = json.loads(messages[-1]["content"])
+        assert result["queries"] == ["topic"]
         assert result["results"][0]["url"] == "https://example.org/article"
         answer = result["results"][0]["content"]
         await on_token(answer)
@@ -73,6 +75,12 @@ async def test_main_calls_tavily_directly(monkeypatch):
     assert tokens == ["evidence"]
     assert calls == ["main_agent", "main_agent"]
     assert [message["role"] for message in saved] == ["assistant", "tool", "assistant"]
+    assert "queries" not in json.loads(saved[1]["content"])
+    assert "topic" not in str([trace, progress])
+    assert "evidence" not in str(trace)
+    assert "evidence" in saved[1]["content"]
+    assert "args" not in progress[0]
+    assert trace[-1]["sources"][0]["domain"] == "example.org"
     assert [(event["agent"], event["type"]) for event in progress] == [
         ("main_agent", "progress"), ("main_agent", "tool_result"),
     ]

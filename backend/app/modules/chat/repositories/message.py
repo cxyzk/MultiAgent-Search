@@ -11,6 +11,13 @@ class MessageRepository:
     def add(self, session_id: str, role: str, content: str, task_id: str | None = None, *,
             tool_calls: list[dict] | None = None, tool_call_id: str | None = None,
             reasoning: str | None = None) -> None:
+        if tool_calls:
+            # 历史引用按调用 ID 和工具名关联结果，不能改动本轮仍要执行的原始调用。
+            tool_calls = [
+                {"id": call["id"], "type": call.get("type", "function"),
+                 "function": {"name": call["function"]["name"]}}
+                for call in tool_calls
+            ]
         self.db.add(Message(
             session_id=session_id, role=role, content=content, task_id=task_id,
             tool_calls=tool_calls, tool_call_id=tool_call_id, reasoning=reasoning,

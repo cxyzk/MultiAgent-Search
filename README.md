@@ -18,7 +18,7 @@
   - 主智能体通过 `kb_search` 检索管理员发布的共享文档，支持按标题或文档 ID 限定范围
   - Milvus 存储切片和向量，使用 Jieba 中文分词、标题加权、BM25 和余弦相似度检索
 - **移动端适配**：响应式布局，`≤768px` 时侧边栏变抽屉、聊天区全屏，适配刘海屏安全区与 iOS 键盘
-- **会话持久化**：会话与消息落盘 PostgreSQL（SQLAlchemy 2.0 async + asyncpg）。存储侧保留**全量轨迹**（assistant 中间轮 / tool 调用结果 / 最终回答，逐条增量落库），回填侧只喂**文本轮**（用户提问 + 最终回答），工具噪音不进上下文
+- **会话持久化**：会话与消息落盘 PostgreSQL（SQLAlchemy 2.0 async + asyncpg）。逐条保存提问、工具调用元数据、工具结果和最终回答。回填历史时只使用用户提问和最终回答。
 - **多轮对话**：主智能体带上下文理解追问（"那上海呢？"），历史跨服务重启、页面刷新均可恢复；子智能体保持无状态、拿到的 query 永远自包含
 - **多会话管理**：侧边栏列表 / 新建 / 切换；页面加载与断线重连后自动拉历史对齐，当前会话记在 localStorage
 - **任务状态追踪**：每次提交在 `tasks` 表留档（`running → done / error / interrupted`，含错误原因与耗时）；进程重启时残留任务自动标记中断；前端"思考中"判定基于任务状态而非猜测
@@ -127,11 +127,15 @@ graph TB
 
 表结构由 `backend/migrations` 管理。修改 ORM 后，在 backend 目录执行 `python -m alembic revision --autogenerate -m "change"`，审查生成的脚本，再执行 `python -m alembic upgrade head`。几个核心决策：
 
-空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `c8e1a4b70d29`，无需手动 stamp。执行前按脚本中的说明填写管理员邮箱和 Argon2id 密码哈希，详见[账号与登录方案](docs/账号与登录方案.md)。已有数据库请使用 `python -m alembic upgrade head`。升级前请确认文档可供所有登录用户检索，并按[旧库升级说明](docs/Milvus本地部署与知识库设计.md#旧库升级)处理。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
+空库也可以直接执行 `docs/init.sql`，脚本会记录 Alembic 版本 `a09c314b852d`，无需手动 stamp。执行前按脚本中的说明填写管理员邮箱和 Argon2id 密码哈希，详见[账号与登录方案](docs/账号与登录方案.md)。已有数据库请使用 `python -m alembic upgrade head`。升级前请确认文档可供所有登录用户检索，并按[旧库升级说明](docs/Milvus本地部署与知识库设计.md#旧库升级)处理。仅当旧库由原六表脚本创建且尚未记录迁移版本时，先执行 `python -m alembic stamp 2741ec0e4ae4`。
 
 升级到 `31cad6fe4580` 时，旧聊天和知识库时间默认按 PostgreSQL 会话的 `TimeZone` 转换。如果旧应用使用了不同的本地时区，请显式指定，例如 `python -m alembic -x legacy_timestamp_timezone=Asia/Shanghai upgrade head`。旧登录会话的过期时间固定按 UTC 转换。
 
 ### 执行轨迹查询
+
+原始工具参数只在本轮执行时使用。SSE 和历史轨迹展示步骤、状态、耗时、结果数量和来源。历史追问从 `messages` 读取已保存的工具证据。
+
+迁移 `e3d8b0294a61` 清除历史调用参数、由参数生成的步骤详情和工具结果中的检索词字段。迁移 `a09c314b852d` 清除轨迹中的输出和原始错误文本，保留步骤状态、来源和消息记录。降级无法恢复这些已移除的数据。
 
 `task_trace_steps` 视图按 `(task_id, step_id)` 合并事件，每一步展示最后一条事件的状态。中断时可能只写入了开始事件，判断任务是否仍在运行需同时看 `tasks.status`。
 
@@ -146,7 +150,7 @@ ORDER BY start_seq;
 
 主 Agent 可用 `recall_evidence` 查询当前用户、当前会话中已完成任务的搜索和网页证据。按编号查询时，使用最近一轮取得网页证据的回答，优先采用参考来源列表的顺序。新回答将 URL 顺序写入 `messages.reference_urls`，旧回答按需解析 Markdown。按主题查询时，工具匹配已保存的标题、URL 和正文片段，默认返回 3 条。无需联网即可查阅这些历史资料。
 
-- **存全量、喂精简**：存储侧保留完整事件流——`user` 提问、`assistant` 中间轮（带 `tool_calls`）、`tool` 结果、最终回答，逐条增量落库；回填 LLM 只取**文本轮**（`role IN (user, assistant)`、`tool_calls IS NULL`、`content != ''`）。调试时可完整回放，上下文里没有工具噪音
+- **调用记录**保留调用 ID、类型和工具名。历史引用通过 `tool_call_id` 关联保存的来源和结果，回填 LLM 只取**文本轮**（`role IN (user, assistant)`、`tool_calls IS NULL`、`content != ''`）。
 - **事件流模型**：一条消息一行（不是一问一答一行），`tool_call_id` 负责配对"调用声明 ↔ 调用结果"；一次询问落库行数 = 1 (user) + R (assistant 行) + T (tool 行)
 - **增量落库**：`on_message` 钩子在每条消息产生的瞬间写库，而非跑完一次性写入——中途崩溃保留现场，运行状态可实时查询
 
@@ -486,7 +490,7 @@ docs/
 - [x] 评测集：固化测试用例，量化 prompt 与调度策略改动的影响
 - [x] 多轮对话：主智能体带上下文做指代消解
 - [x] 流式输出（token 级打字机效果）
-- [x] 会话持久化：PostgreSQL 全量轨迹落盘 + 多会话侧边栏（刷新 / 断线重连后回放）
+- [x] 会话持久化：PostgreSQL 保存消息与执行轨迹，多会话侧边栏支持刷新和断线重连后回放
 - [x] 任务状态追踪：任务状态落库（含崩溃自动标记），重连后可查"是否有任务在跑"
 - [x] **知识库 RAG**：文档上传 / 切分 / BM25 检索 / 引用回显（`kb_search` 工具）
 - [x] **移动端适配**：响应式抽屉布局、安全区、触摸交互

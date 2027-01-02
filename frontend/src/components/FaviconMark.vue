@@ -1,39 +1,27 @@
 <template>
-  <span ref="slotEl" class="favicon-slot" aria-hidden="true">
-    <img v-if="src && !failed" class="favicon" :src="src" alt=""
-         @load="onLoad" @error="failed = true">
-    <span v-if="failed || !ready" class="favicon-letter">{{ letter }}</span>
+  <span class="favicon-slot" :class="kind" :style="{'--site-color': faviconColor(domain)}" aria-hidden="true">
+    <img v-if="src && kind !== 'fallback'" :key="domain" class="favicon" :src="src" alt=""
+         @load="onLoad" @error="kind = 'fallback'">
+    <span v-if="kind === 'pending' || kind === 'fallback'" class="favicon-letter">{{ letter }}</span>
   </span>
 </template>
 
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
-import {faviconLetter, faviconLooksWeak} from '../utils/favicon'
+import {faviconColor, faviconKind, faviconLetter} from '../utils/favicon'
 import {hostnameOf} from '../utils/traceView'
 
 const props = defineProps<{url: string}>()
-const slotEl = ref<HTMLElement>()
-const failed = ref(false)
-const ready = ref(false)
+const kind = ref<'pending' | ReturnType<typeof faviconKind>>('pending')
 
 const domain = computed(() => hostnameOf(props.url))
 const letter = computed(() => faviconLetter(domain.value))
 const src = computed(() => domain.value ? `/api/favicon?domain=${encodeURIComponent(domain.value)}` : '')
 
-watch(() => props.url, () => {
-  failed.value = !src.value
-  ready.value = false
-}, {immediate: true})
+watch(domain, () => { kind.value = 'pending' })
 
 function onLoad(event: Event) {
-  const image = event.target as HTMLImageElement
-  const backdrop = slotEl.value ? getComputedStyle(slotEl.value).backgroundColor : ''
-  if (faviconLooksWeak(image, backdrop)) {
-    failed.value = true
-    ready.value = false
-    return
-  }
-  ready.value = true
+  kind.value = faviconKind(event.target as HTMLImageElement)
 }
 </script>
 
@@ -43,19 +31,34 @@ function onLoad(event: Event) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   flex: none;
   border-radius: 50%;
   background: var(--trace-favicon-bg);
   box-shadow: inset 0 0 0 1px var(--trace-favicon-ring);
   overflow: hidden;
+  isolation: isolate;
 }
 
 .favicon {
-  width: 12px;
-  height: 12px;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
+}
+
+.pending .favicon {
+  visibility: hidden;
+}
+
+/* 单色图标保留原图形，用站点色呈现深色部分。 */
+.favicon-slot.mono {
+  background: var(--site-color);
+}
+
+.mono .favicon {
+  background: white;
+  mix-blend-mode: screen;
 }
 
 .favicon-letter {
@@ -63,8 +66,9 @@ function onLoad(event: Event) {
   inset: 0;
   display: grid;
   place-items: center;
-  color: var(--trace-chip-fg);
-  font-size: 9px;
+  background: var(--site-color);
+  color: white;
+  font-size: 10px;
   font-weight: 600;
   line-height: 1;
 }

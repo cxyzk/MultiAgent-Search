@@ -59,11 +59,7 @@ export interface TraceEvent {
   status: TraceStatus
   duration_ms?: number | null
   count?: number | null
-  detail?: string | null
-  args?: string | null
-  output?: string | null
   sources?: {title?: string; url: string; domain?: string}[] | null
-  error?: string | null
 }
 
 export interface TaskTrace {
@@ -76,7 +72,7 @@ export type ServerEvent =
   | { type: 'started'; query: string; task_id: string; last_id?: string }
   | { type: 'checkpoint'; task_id: string; content: string; reasoning: string; citations: Citation[] }
   | TraceEvent
-  | { type: 'progress'; round: number; tools: string[]; args?: string[]; task_id: string }
+  | { type: 'progress'; round: number; tools: string[]; task_id: string }
   | { type: 'tool_result'; tool: string; task_id: string }
   | { type: 'citations'; tool: string; items: Citation[]; task_id: string }
   | { type: 'result'; content: string; task_id: string; usage?: UsageInfo }

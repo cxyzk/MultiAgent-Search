@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="trace" :class="{running: isRunning, open}">
+  <div v-if="visible" class="trace" :class="{running: isRunning, open, reviewing: userToggled && !isRunning}">
     <button type="button" class="trace-toggle" :aria-expanded="open"
             :aria-label="t('trace.viewSummary', { title: headerTitle })" @click="toggle">
       <span v-if="isRunning" class="live-dot" aria-hidden="true"/>
@@ -10,38 +10,35 @@
       <TraceIcon name="chevron" class="chevron" :class="{open}"/>
     </button>
 
-    <div class="trace-fold" :class="{open}" :inert="!open">
+    <div ref="fold" class="trace-fold" :inert="!open">
       <div class="trace-clip">
-      <div class="trace-panel">
-        <p v-if="trace?.requests && !rows.length" class="trace-note" role="status">{{ t('trace.loading') }}</p>
-        <p v-else-if="trace?.failed" class="trace-note" role="alert">
-          {{ t('trace.loadFailed') }}
-          <button type="button" class="text-btn" @click="load">{{ t('common.retry') }}</button>
-        </p>
-        <p v-else-if="!rows.length && !msg.reasoning" class="trace-note" role="status">
-          {{ isRunning ? headerTitle : t('trace.empty') }}
-        </p>
+        <div v-if="panel" class="trace-panel">
+          <p v-if="panel.loading" class="trace-note" role="status">{{ t('trace.loading') }}</p>
+          <p v-else-if="panel.failed" class="trace-note" role="alert">
+            {{ t('trace.loadFailed') }}
+            <button type="button" class="text-btn" @click="load">{{ t('common.retry') }}</button>
+          </p>
+          <p v-else-if="panel.note" class="trace-note" role="status">{{ panel.note }}</p>
 
-        <div v-if="rootGroups.length" class="trace-steps">
-          <div v-for="group in rootGroups" :key="group.key" class="trace-group" :class="{parallel: group.parallel}">
-            <p v-if="group.parallel" class="parallel-label">{{ t('trace.parallel') }}</p>
-            <TraceBranch v-for="node in group.nodes" :key="node.event.step_id"
-                         :node="node" :starts="bounds.starts" :ends="bounds.ends"
-                         :expanded="expanded" @toggle="toggleStep"/>
+          <div v-if="panel.groups.length" class="trace-steps">
+            <div v-for="group in panel.groups" :key="group.key" class="trace-group" :class="{parallel: group.parallel}">
+              <p v-if="group.parallel" class="parallel-label">{{ t('trace.parallel') }}</p>
+              <TraceBranch v-for="node in group.nodes" :key="node.event.step_id"
+                           :node="node" :starts="panel.bounds.starts" :ends="panel.bounds.ends"/>
+            </div>
+          </div>
+
+          <div v-if="panel.reasoning" class="reasoning-wrap">
+            <slot :text="panel.reasoning"/>
           </div>
         </div>
-
-        <div v-if="reasoningText" class="reasoning-wrap">
-          <slot :text="reasoningText"/>
-        </div>
-      </div>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import {computed, ref, watch} from 'vue'
+import {computed, onUnmounted, ref, watch} from 'vue'
 import type {ChatMessage, TraceEvent} from '../types/types'
 import type {TraceState} from '../composables/useTaskTrace'
 import TraceIcon from './TraceIcon.vue'
@@ -52,24 +49,22 @@ import {
 } from '../utils/traceView'
 
 const props = defineProps<{msg: ChatMessage; trace?: TraceState; mobile: boolean}>()
-const emit = defineEmits<{load: [taskId: string]; resizeThinking: []}>()
+const emit = defineEmits<{load: [taskId: string]; resizeThinking: [fold: HTMLElement, opening: boolean]}>()
 
 const open = ref(false)
 const userToggled = ref(false)
-const expanded = ref(new Set<string>())
+const fold = ref<HTMLElement>()
 const shownTitle = ref('')
 const titleLeaving = ref(false)
 let titleTimer: number | undefined
 
-const rows = computed(() => props.trace
-  ? mergeRows(props.trace.events.values(), props.trace.status === 'running' || Boolean(props.msg.streaming))
-  : [])
+// 历史轨迹加载前的临时 running 状态不能触发自动展开。
+const isRunning = computed(() => Boolean(props.msg.streaming) || props.msg.taskStatus === 'running'
+  || (!props.msg.taskStatus && props.trace?.status === 'running' && !props.trace.requests && !props.trace.failed))
+const rows = computed(() => props.trace ? mergeRows(props.trace.events.values(), isRunning.value) : [])
 const bounds = computed(() => stepBounds(props.trace?.events.values() ?? []))
 const tree = computed(() => buildTree(rows.value))
 const rootGroups = computed(() => groupSiblings(tree.value, bounds.value.starts, bounds.value.ends))
-const reasoningText = computed(() => props.msg.reasoning ?? '')
-const isRunning = computed(() => Boolean(props.msg.streaming) || props.trace?.status === 'running'
-  || props.msg.taskStatus === 'running')
 const failed = computed(() => {
   const status = props.msg.taskStatus ?? props.trace?.status
   return props.msg.kind === 'error' || status === 'error' || rows.value.some(row =>
@@ -114,16 +109,34 @@ const headerTitle = computed(() => {
   return t('trace.summary.done', summaryParts.value)
 })
 
+function panelContent() {
+  const empty = !rows.value.length
+  return {
+    loading: empty && props.trace?.requests,
+    failed: props.trace?.failed,
+    note: empty && !props.msg.reasoning ? (isRunning.value ? headerTitle.value : t('trace.empty')) : '',
+    groups: rootGroups.value,
+    bounds: bounds.value,
+    reasoning: props.msg.reasoning,
+  }
+}
+
+// 首次展开才渲染。收起期间冻结可见内容，复用图标和 Markdown，反向切换时沿用当前高度。
+const panel = computed<ReturnType<typeof panelContent> | undefined>(previous =>
+  open.value ? panelContent() : previous)
+
 function load() {
   if (props.msg.taskId) emit('load', props.msg.taskId)
 }
 
 function toggle() {
-  if (!open.value && (props.msg.hasTrace || props.trace?.failed || rows.value.length)) load()
+  if (!open.value && (props.msg.hasTrace || props.trace?.failed)) load()
   userToggled.value = true
   open.value = !open.value
-  emit('resizeThinking')
+  if (fold.value) emit('resizeThinking', fold.value, open.value)
 }
+
+onUnmounted(() => window.clearTimeout(titleTimer))
 
 function reduceMotion() {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -144,24 +157,19 @@ watch(headerTitle, (next) => {
   }, 140)
 }, {immediate: true})
 
-function toggleStep(stepId: string) {
-  const next = new Set(expanded.value)
-  if (next.has(stepId)) next.delete(stepId)
-  else next.add(stepId)
-  expanded.value = next
-}
+watch(isRunning, (running, previous) => {
+  // 只在「开始运行」这一刻自动展开；流式期间 props.msg 每帧换新对象，不能借此反复重开
+  if (running && !previous) open.value = true
+  // 结束且用户没手动动过 → 保持原来的自动收起行为
+  else if (!running && !userToggled.value) open.value = false
+}, {immediate: true})
 
-watch(() => [props.msg.taskId, isRunning.value, props.msg.hasTrace] as const, ([taskId, running], previous) => {
-  if (!previous || previous[0] !== taskId) {
+watch(() => props.msg.taskId, (taskId, previous) => {
+  // 同一任务从 undefined 补成真实 id 不算换任务，不能清掉用户的手动折叠
+  if (taskId && previous && taskId !== previous) {
     userToggled.value = false
-    expanded.value = new Set()
   }
-  if (running) {
-    open.value = true
-    if (taskId && (props.msg.hasTrace || props.trace?.failed)) load()
-    return
-  }
-  if (!userToggled.value) open.value = false
+  if (taskId && (props.msg.hasTrace || props.trace?.failed)) load()
 }, {immediate: true})
 
 watch(() => props.msg.hasTrace, has => {
@@ -213,16 +221,16 @@ watch(() => props.msg.hasTrace, has => {
 
 .trace-title.leaving {
   opacity: 0.28;
-  transform: translateY(-3px);
 }
 
 .chevron {
   flex: none;
-  transition: transform 0.18s ease;
+  transform: rotate(-90deg);
+  transition: transform 0.24s ease-in-out;
 }
 
 .chevron.open {
-  transform: rotate(180deg);
+  transform: rotate(0deg);
 }
 
 .live-dot {
@@ -236,20 +244,17 @@ watch(() => props.msg.hasTrace, has => {
 .trace-fold {
   display: grid;
   grid-template-rows: 0fr;
+  opacity: 0;
 }
 
-.trace-fold.open {
+.trace.open .trace-fold {
   grid-template-rows: 1fr;
+  opacity: 1;
 }
 
 .trace-clip {
   min-height: 0;
   overflow: hidden;
-  opacity: 0;
-}
-
-.trace-fold.open .trace-clip {
-  opacity: 1;
 }
 
 .trace-panel {
@@ -318,15 +323,22 @@ watch(() => props.msg.hasTrace, has => {
   }
 
   .trace-title {
-    transition: opacity 0.14s ease, transform 0.14s ease;
+    transition: opacity 0.14s ease;
   }
 
   .trace-fold {
-    transition: grid-template-rows 0.28s ease-in-out;
+    transition: grid-template-rows 0.26s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.18s ease;
   }
 
-  .trace-clip {
-    transition: opacity 0.24s ease-in-out;
+  /* 回看时放缓中段，收起末尾再淡出，避免面板仍在移动时内容已经消失。 */
+  .reviewing .trace-fold,
+  .reviewing .chevron {
+    transition-duration: 0.3s;
+    transition-timing-function: cubic-bezier(0.33, 0.08, 0.3, 1);
+  }
+
+  .reviewing:not(.open) .trace-fold {
+    transition-timing-function: cubic-bezier(0.33, 0.08, 0.3, 1), ease-in;
   }
 
   @keyframes shimmer {
@@ -337,9 +349,7 @@ watch(() => props.msg.hasTrace, has => {
 
 @media (prefers-reduced-motion: reduce) {
   .chevron,
-  .trace-title,
-  .trace-fold,
-  .trace-clip {
+  .trace-title {
     transition: none;
   }
 }

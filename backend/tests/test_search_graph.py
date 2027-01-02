@@ -69,12 +69,15 @@ async def test_reads_selected_webpage_or_falls_back_to_supplement(monkeypatch, a
         return {"content": "More evidence"} if available else {"error": "unavailable"}
 
     async def record(event):
-        traced.append((event["step"], event["status"]))
+        assert not {"args", "detail", "output", "error"}.intersection(event)
+        assert "alpha" not in str(event)
+        if "step" in event:
+            traced.append((event["step"], event["status"]))
 
     monkeypatch.setattr(search, "fetch_url", read)
     token = trace_sink.set(record)
     try:
-        result = await search.run_search_agent("alpha")
+        result = await search.run_search_agent("alpha", on_progress=record)
     finally:
         trace_sink.reset(token)
     assert fetched == [first["url"]]

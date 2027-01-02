@@ -3,12 +3,13 @@
     <div class="bubble-wrap">
       <ExecutionTrace v-if="msg.kind !== 'user' && (msg.streaming || msg.reasoning || msg.hasTrace || trace?.events.size)"
                       :msg="msg" :trace="trace" :mobile="mobile" @load="emit('loadTrace', $event)"
-                      @resize-thinking="emit('resizeThinking')" v-slot="{text}">
+                      @resize-thinking="(fold, opening) => emit('resizeThinking', fold, opening)" v-slot="{text}">
         <div class="reasoning-body markdown-body" v-memo="[text, msg.streaming]"
              v-html="renderMarkdown(text, true)" @click="onContentClick"></div>
       </ExecutionTrace>
       <div
-          v-if="msg.kind === 'assistant' && msg.text && answerShown"
+          v-if="msg.kind === 'assistant' && msg.text"
+          ref="answerEl"
           class="bubble bubble-assistant markdown-body"
           :class="{streaming: msg.streaming}"
           @click="onContentClick"
@@ -69,7 +70,7 @@
 </template>
 
 <script setup lang="ts">
-import {computed, onUnmounted, ref, useId, watch} from 'vue'
+import {computed, nextTick, ref, useId, watch} from 'vue'
 import {Marked, type Tokens, type TokensList} from 'marked'
 import hljs from 'highlight.js'
 import DOMPurify from 'dompurify'
@@ -81,36 +82,29 @@ import MermaidBlock from './MermaidBlock.vue'
 import {t} from '../i18n'
 
 const props = defineProps<{ msg: ChatMessage; trace?: TraceState; mobile: boolean }>()
-const emit = defineEmits<{ preview: [code: string]; loadTrace: [taskId: string]; resizeThinking: [] }>()
+const emit = defineEmits<{
+  preview: [code: string]
+  loadTrace: [taskId: string]
+  resizeThinking: [fold: HTMLElement, opening: boolean]
+}>()
 
 // 引用列表的展开状态，每条消息独立
 const open = ref(false)
-const answerShown = ref(Boolean(props.msg.text))
-let answerTimer: number | undefined
+const answerEl = ref<HTMLElement>()
 
-function reduceMotion() {
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-
-watch(() => [props.msg.streaming, props.msg.text] as const, ([streaming, text], previous) => {
-  window.clearTimeout(answerTimer)
-  if (!text) {
-    answerShown.value = false
-    return
-  }
-  // 正文若在任务结束时才出现，等轨迹收起后再淡入，避免高度跳变。
-  const appearedAtFinish = Boolean(previous?.[0]) && !streaming && !previous?.[1]
-  if (appearedAtFinish && !reduceMotion()) {
-    answerShown.value = false
-    answerTimer = window.setTimeout(() => {
-      answerShown.value = true
-    }, 280)
-    return
-  }
-  answerShown.value = true
+// 最终回答整段到达时，让正文和收起的思考区同步交接高度。
+watch(() => props.msg.streaming, (streaming, previous) => {
+  if (!previous || streaming || !props.msg.text || answerEl.value ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  void nextTick(() => {
+    const el = answerEl.value
+    if (!el) return
+    el.animate([
+      {height: '0px', paddingBlock: '0px', overflow: 'clip'},
+      {height: el.offsetHeight + 'px', overflow: 'clip'},
+    ], {duration: 260, easing: 'cubic-bezier(0.4, 0, 0.2, 1)'})
+  })
 })
-
-onUnmounted(() => window.clearTimeout(answerTimer))
 
 // aria-controls 用的实例前缀：每条消息的代码块 id 不能撞车
 const uid = useId()

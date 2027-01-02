@@ -83,11 +83,7 @@ class TraceEvent(BaseModel):
     status: Literal["running", "done", "partial", "empty", "error", "timeout", "interrupted"]
     duration_ms: int | None = None
     count: int | None = None
-    detail: str | None = None
-    args: str | None = None
-    output: str | None = None
     sources: list[dict] | None = None
-    error: str | None = None
 
 
 class TaskTrace(BaseModel):

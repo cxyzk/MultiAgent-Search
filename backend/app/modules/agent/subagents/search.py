@@ -15,7 +15,7 @@ from app.core.agent_budget import AgentBudget, ModelBudgetExceeded, ModelCallTim
 from app.core.config import settings
 from .. import graph
 from ..prompts import SEARCH_AGENT_PROMPT_TEMPLATE, render
-from ..utils.trace import attach_result, hostname_of, trace_step
+from ..utils.trace import sources_from_result, trace_step
 from ..tools.fetch_url import fetch_url
 from ..tools.schemas import TavilySearchArgs
 from ..tools.tavily_search import tavily_search
@@ -95,13 +95,11 @@ class SearchContext:
 
 async def plan_search(state: SearchState, runtime: Runtime[SearchContext]) -> dict:
     question = state["question"]
-    async with trace_step("search_agent", "plan", detail=question[:120]) as step:
+    async with trace_step("search_agent", "plan") as step:
         plan = await runtime.context.ask(question, {"stage": "plan"}, SearchPlan)
         if not plan or not plan.query.strip():
             step.status = "partial"
             plan = SearchPlan(query=question[:400])
-        step.detail = plan.query.strip()
-        step.output = plan.query.strip()
     return {"plan": plan, "next_query": plan.query.strip()}
 
 
@@ -135,15 +133,14 @@ async def search_web(state: SearchState, runtime: Runtime[SearchContext]) -> dic
     query = state["next_query"]
     plan = state["plan"]
     args = TavilySearchArgs(query=query, topic=plan.topic, days=plan.days).model_dump()
-    async with trace_step("search_agent", stage, detail=query, args=args) as step:
+    async with trace_step("search_agent", stage) as step:
         if not ctx.budget.take_tool_call():
             step.status = "error"
-            step.error = "工具预算不足"
             return {"warnings": [*state["warnings"], "工具预算不足"], "next_query": "", "added_sources": False}
         queries = [*state["queries"], query]
         if ctx.progress:
             await ctx.progress({"type": "progress", "agent": "search_agent", "round": len(queries),
-                                "tools": ["tavily_search"], "args": [json.dumps(args, ensure_ascii=False)]})
+                                "tools": ["tavily_search"]})
         try:
             async with ctx.budget.tool_slots:
                 async with asyncio.timeout(settings.agent_tool_timeout):
@@ -164,11 +161,8 @@ async def search_web(state: SearchState, runtime: Runtime[SearchContext]) -> dic
         step.count = len(sources) - len(state["sources"])
         if step.status == "done" and not step.count:
             step.status = "empty"
-        added = [item.model_dump(mode="json") for item in sources[len(state["sources"]):]]
-        payload = {"results": added}
-        if isinstance(response, dict) and isinstance(response.get("error"), str):
-            payload["error"] = response["error"]
-        attach_result(step, payload)
+        added = [{"url": str(item.url), "title": item.title} for item in sources[len(state["sources"]):]]
+        step.sources = sources_from_result({"results": added})
         return {"queries": queries, "sources": sources, "added_sources": step.count > 0,
                 "warnings": warnings, "next_query": ""}
 
@@ -198,7 +192,7 @@ async def assess(state: SearchState, runtime: Runtime[SearchContext]) -> dict:
     # Leave room for evaluating the fetched page and for the parent's final reply.
     can_fetch = (not state["fetched_page"] and ctx.budget.tool_calls_left > 0
                  and ctx.budget.model_calls_left > 2)
-    async with trace_step("search_agent", "assess", detail=state["question"][:120]) as step:
+    async with trace_step("search_agent", "assess") as step:
         review = await ctx.ask(state["question"], {
             "stage": "assess", "queries": queries,
             "can_fetch_page": can_fetch,
@@ -209,7 +203,6 @@ async def assess(state: SearchState, runtime: Runtime[SearchContext]) -> dict:
         if not review or not review.sufficient or not review.source_ids or not review.summary.strip():
             step.status = "partial"
         if review and review.summary.strip():
-            step.output = review.summary.strip()[:800]
             step.count = len(review.source_ids)
     update = {"fetch_source_id": None}
     if review and review.source_ids and review.summary.strip():
@@ -246,13 +239,9 @@ async def fetch_page(state: SearchState, runtime: Runtime[SearchContext]) -> dic
     sources = list(state["sources"])
     source = sources[index]
     url = str(source.url)
-    async with trace_step(
-        "search_agent", "fetch_url",
-        detail=hostname_of(url) or url[:120], args={"url": url},
-    ) as step:
+    async with trace_step("search_agent", "fetch_url") as step:
         if not ctx.budget.take_tool_call():
             step.status = "error"
-            step.error = "工具预算不足"
             return update
         try:
             async with ctx.budget.tool_slots:
@@ -260,14 +249,11 @@ async def fetch_page(state: SearchState, runtime: Runtime[SearchContext]) -> dic
                     response = await fetch_url(url)
         except TimeoutError:
             step.status = "timeout"
-            step.error = "读取网页超时"
             return update
         if "error" in response:
             step.status = "error"
-            attach_result(step, response)
             return update
-        attach_result(step, {"url": url, "title": source.title, "content": response.get("content", "")[:800]})
-        step.sources = [{"title": source.title[:80], "url": url[:500], "domain": hostname_of(url) or ""}]
+        step.sources = sources_from_result({"url": url, "title": source.title})
         sources[index] = source.model_copy(update={
             "content": f"{source.content}\n\n网页正文节选：\n{response['content'][:4000]}",
         })

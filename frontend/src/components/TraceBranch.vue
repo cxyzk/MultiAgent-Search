@@ -1,21 +1,10 @@
 <template>
   <div class="trace-node" :class="['depth-' + Math.min(node.depth, 3), 'status-' + node.status]">
-    <button type="button" class="trace-row" :aria-expanded="canExpand ? opened : undefined"
-            @click="canExpand && emit('toggle', node.event.step_id)">
+    <div class="trace-row">
       <span class="trace-icon"><TraceIcon :name="node.event.step"/></span>
-      <span class="trace-main">
-        <span class="trace-label">
-          <span v-if="node.depth > 0" class="trace-agent">{{ agentLabel(node.event.agent) }}</span>
-          <span>{{ rowTitle(node.event) }}</span>
-        </span>
-        <span v-if="summaryText || sources.length" class="trace-result">
-          <span v-if="summaryText">{{ summaryText }}</span>
-          <span v-for="source in sources.slice(0, 5)" :key="source.url" class="source-chip"
-                :title="source.title || source.url">
-            <FaviconMark :url="source.url"/>
-            {{ hostnameOf(source.url) }}
-          </span>
-        </span>
+      <span class="trace-label">
+        <span v-if="node.depth > 0" class="trace-agent">{{ agentLabel(node.event.agent) }}</span>
+        <span>{{ stepLabel(node.event.step) }}</span>
       </span>
       <span class="trace-meta">
         <span class="state-slot">
@@ -25,18 +14,20 @@
         </span>
         <span v-if="node.event.duration_ms != null" class="trace-duration">{{ durationLabel(node.event.duration_ms) }}</span>
       </span>
-    </button>
-    <Transition name="trace-detail">
-      <div v-if="opened && canExpand" class="trace-detail">
-        <pre class="trace-raw">{{ rawText }}</pre>
-      </div>
-    </Transition>
+      <span v-if="summaryText || sources.length" class="trace-result">
+        <span v-if="summaryText">{{ summaryText }}</span>
+        <span v-for="source in sources.slice(0, 5)" :key="source.url" class="source-chip"
+              :title="source.title || source.url">
+          <FaviconMark :url="source.url"/>
+          <span class="source-host">{{ hostnameOf(source.url) }}</span>
+        </span>
+      </span>
+    </div>
     <div v-if="childGroups.length" class="trace-children">
       <div v-for="group in childGroups" :key="group.key" class="trace-group" :class="{parallel: group.parallel}">
         <p v-if="group.parallel" class="parallel-label">{{ t('trace.parallel') }}</p>
         <TraceBranch v-for="child in group.nodes" :key="child.event.step_id"
-                     :node="child" :starts="starts" :ends="ends" :expanded="expanded"
-                     @toggle="emit('toggle', $event)"/>
+                     :node="child" :starts="starts" :ends="ends"/>
       </div>
     </div>
   </div>
@@ -48,29 +39,19 @@ import FaviconMark from './FaviconMark.vue'
 import TraceIcon from './TraceIcon.vue'
 import {t} from '../i18n'
 import {
-  agentLabel, durationLabel, groupSiblings, hostnameOf, resultSummary, rowTitle, type TraceNode,
+  agentLabel, durationLabel, groupSiblings, hostnameOf, resultSummary, stepLabel, type TraceNode,
 } from '../utils/traceView'
 
 const props = defineProps<{
   node: TraceNode
   starts: Map<string, number>
   ends: Map<string, number>
-  expanded: Set<string>
 }>()
-const emit = defineEmits<{toggle: [stepId: string]}>()
 
 const sources = computed(() => props.node.event.sources ?? [])
 const summaryText = computed(() => resultSummary(props.node.event, props.node.status))
-const canExpand = computed(() => Boolean(props.node.event.args || props.node.event.output))
-const opened = computed(() => props.expanded.has(props.node.event.step_id))
 const failed = computed(() => props.node.status === 'error' || props.node.status === 'timeout')
 const childGroups = computed(() => groupSiblings(props.node.children, props.starts, props.ends))
-const rawText = computed(() => {
-  const parts: string[] = []
-  if (props.node.event.args) parts.push(`${t('trace.raw.args')}\n${props.node.event.args}`)
-  if (props.node.event.output) parts.push(`${t('trace.raw.output')}\n${props.node.event.output}`)
-  return parts.join('\n\n')
-})
 
 </script>
 
@@ -80,18 +61,12 @@ const rawText = computed(() => {
 }
 
 .trace-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  width: 100%;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 8px;
   padding: 5px 6px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
   color: var(--trace-fg);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
 }
 
 .trace-icon, .state-icon {
@@ -100,12 +75,8 @@ const rawText = computed(() => {
 }
 
 .trace-icon {
+  display: flex;
   margin-top: 2px;
-}
-
-.trace-main {
-  flex: 1;
-  min-width: 0;
 }
 
 .trace-label {
@@ -122,6 +93,8 @@ const rawText = computed(() => {
 }
 
 .trace-result {
+  grid-column: 2 / -1;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -136,14 +109,16 @@ const rawText = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 140px;
-  padding: 1px 7px;
-  border-radius: 999px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 11px;
   background: var(--trace-chip-bg);
   color: var(--trace-chip-fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.source-host {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .trace-meta {
@@ -200,33 +175,9 @@ const rawText = computed(() => {
   transform: scale(0.7);
 }
 
-.trace-detail {
-  display: grid;
-  grid-template-rows: 1fr;
-}
-
-.trace-detail .trace-raw {
-  min-height: 0;
-  overflow: auto;
-}
-
 .status-error .state-icon,
 .status-timeout .state-icon {
   color: var(--trace-error);
-}
-
-.trace-raw {
-  margin: 0 6px 8px 30px;
-  padding: 8px 10px;
-  overflow: auto;
-  max-height: 180px;
-  border: 1px solid var(--trace-code-border);
-  border-radius: 8px;
-  background: var(--trace-code-bg);
-  color: var(--trace-muted);
-  font: 12px/1.5 Consolas, ui-monospace, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .trace-children {
@@ -246,12 +197,6 @@ const rawText = computed(() => {
   margin: 0 0 4px;
   font-size: 12px;
   color: var(--trace-muted);
-}
-
-@media (hover: hover) {
-  .trace-row:hover {
-    background: var(--trace-hover);
-  }
 }
 
 @media (max-width: 768px) {
@@ -278,17 +223,6 @@ const rawText = computed(() => {
     animation: appear 0.18s ease-out;
   }
 
-  .trace-detail-enter-active,
-  .trace-detail-leave-active {
-    transition: grid-template-rows 0.18s ease-out, opacity 0.16s ease-out;
-  }
-
-  .trace-detail-enter-from,
-  .trace-detail-leave-to {
-    grid-template-rows: 0fr;
-    opacity: 0;
-  }
-
   @keyframes spin {
     to { transform: rotate(360deg); }
   }
@@ -301,9 +235,7 @@ const rawText = computed(() => {
 
 @media (prefers-reduced-motion: reduce) {
   .spinner,
-  .state-icon,
-  .trace-detail-enter-active,
-  .trace-detail-leave-active {
+  .state-icon {
     transition: none;
     animation: none;
   }

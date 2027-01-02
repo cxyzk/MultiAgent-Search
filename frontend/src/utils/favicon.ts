@@ -3,53 +3,36 @@ export function faviconLetter(domain: string): string {
   return ch ? ch.toUpperCase() : '?'
 }
 
-function parseRgb(color: string): [number, number, number] | null {
-  const hex = color.trim()
-  const short = /^#([0-9a-f]{3})$/i.exec(hex)
-  if (short) {
-    const [r, g, b] = short[1]!.split('')
-    return [parseInt(r + r, 16), parseInt(g + g, 16), parseInt(b + b, 16)]
-  }
-  const full = /^#([0-9a-f]{6})$/i.exec(hex)
-  if (full) {
-    return [parseInt(full[1]!.slice(0, 2), 16), parseInt(full[1]!.slice(2, 4), 16), parseInt(full[1]!.slice(4, 6), 16)]
-  }
-  const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(hex)
-  return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])] : null
+const siteColors = ['#1664c0', '#04776b', '#ac4713', '#7144b6', '#b53159', '#187394', '#4556bb', '#36732d']
+
+export function faviconColor(domain: string): string {
+  let hash = 0
+  for (const ch of domain) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
+  return siteColors[hash % siteColors.length]!
 }
 
-function luminance([r, g, b]: [number, number, number]): number {
-  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
-}
-
-export function faviconLooksWeak(image: HTMLImageElement, backdrop: string): boolean {
-  if (image.naturalWidth < 8 || image.naturalHeight < 8) return true
+export function faviconKind(image: HTMLImageElement): 'color' | 'mono' | 'fallback' {
+  if (image.naturalWidth < 8 || image.naturalHeight < 8) return 'fallback'
   const canvas = document.createElement('canvas')
-  canvas.width = image.naturalWidth
-  canvas.height = image.naturalHeight
-  const ctx = canvas.getContext('2d', {willReadFrequently: true})
-  if (!ctx) return false
+  canvas.width = canvas.height = 16
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return 'color'
   try {
-    ctx.drawImage(image, 0, 0)
-    const {data} = ctx.getImageData(0, 0, canvas.width, canvas.height)
-    let opaque = 0
-    let r = 0
-    let g = 0
-    let b = 0
+    ctx.drawImage(image, 0, 0, 16, 16)
+    const {data} = ctx.getImageData(0, 0, 16, 16)
+    // 只看可见像素，避免白底或深色主题把小面积彩色图案误判为占位图。
+    let visible = 0
+    let colored = 0
     for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3]! < 24) continue
-      opaque++
-      r += data[i]!
-      g += data[i + 1]!
-      b += data[i + 2]!
+      if (data[i + 3]! < 48) continue
+      const r = data[i]!, g = data[i + 1]!, b = data[i + 2]!
+      const min = Math.min(r, g, b)
+      if (min < 220) visible++
+      if (Math.max(r, g, b) - min > 25) colored++
     }
-    const total = canvas.width * canvas.height
-    if (!opaque || opaque / total < 0.12) return true
-    const bg = parseRgb(backdrop)
-    if (!bg) return false
-    const delta = Math.abs(luminance([r / opaque, g / opaque, b / opaque]) - luminance(bg))
-    return delta < 0.18
+    if (colored >= 4) return 'color'
+    return visible >= 8 ? 'mono' : 'fallback'
   } catch {
-    return false
+    return 'color'
   }
 }

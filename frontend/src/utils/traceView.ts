@@ -75,32 +75,21 @@ export function hostnameOf(url: string): string {
   }
 }
 
-export function rowTitle(event: TraceEvent): string {
-  const action = stepLabel(event.step)
-  const detail = event.detail?.trim()
-  if (!detail) return action
-  if (event.step === 'fetch_url' || event.step === 'get_weather') return `${action} ${detail}`
-  return `${action} “${detail}”`
-}
-
 export function liveTitle(event: TraceEvent | undefined, fallback: string): string {
   if (!event) return fallback
-  const detail = event.detail?.trim()
-  const key = liveKeys[event.step]
-  if (key && detail) return t(key, {q: detail})
-  if (detail) return t('trace.live.genericDetail', {step: stepLabel(event.step), q: detail})
+  if (Object.prototype.hasOwnProperty.call(liveKeys, event.step)) return t(liveKeys[event.step]!)
   return t('trace.live.generic', {step: stepLabel(event.step)})
 }
 
 export function resultSummary(event: TraceEvent, status: TraceStatus): string | null {
   if (status === 'running') return null
-  if (event.error) return event.error
+  if (status === 'error' || status === 'timeout') return t(status === 'timeout' ? 'trace.status.timeout' : 'trace.status.error')
+  if (status === 'interrupted') return t('trace.status.interrupted')
   if (event.count != null) {
     if (event.step === 'kb_search') return t('trace.result.hits', {n: event.count})
     return t('trace.result.found', {n: event.count})
   }
   if (status === 'empty') return t('trace.status.empty')
-  if (status === 'error' || status === 'timeout') return t(status === 'timeout' ? 'trace.status.timeout' : 'trace.status.error')
   return null
 }
 
@@ -112,11 +101,7 @@ export function mergeRows(events: Iterable<TraceEvent>, taskRunning: boolean): T
       ...start,
       ...event,
       reasoning_offset: start.reasoning_offset,
-      detail: event.detail ?? start.detail,
-      args: event.args ?? start.args,
-      output: event.output ?? start.output,
       sources: event.sources ?? start.sources,
-      error: event.error ?? start.error,
     } : event)
   }
 
